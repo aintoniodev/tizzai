@@ -30,6 +30,7 @@ addopts = "-m 'not live'"
 
 [project.scripts]
 tizzai = "tizzai.bot:main"
+tizzai-check = "tizzai.check:main"
 
 [tool.ruff]
 line-length = 100

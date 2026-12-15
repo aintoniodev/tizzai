@@ -1,0 +1,22 @@
+# What the fake tutor does in the board tests (server: tizzai.fake_server).
+# The lessons are the files in lessons/; a session with no lesson chosen gives the
+# default one. Each voice connection plays the next reply of the session's lesson:
+# the first device to take the voice plays the first one, the device the voice moves
+# to plays the second.
+lessons: lessons
+default: tres-formas
+replies:
+  tres-formas:
+    - - draw: a
+      - say: Esta es A.
+        seconds: 2.0
+      - draw: b
+      - say: Esta es B.
+        seconds: 0.2
+    - - draw: c
+      - say: Esta es C.
+        seconds: 0.2
+  una-forma:
+    - - draw: x
+      - say: Esta es X.
+        seconds: 0.2

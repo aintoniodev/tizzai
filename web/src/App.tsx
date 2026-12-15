@@ -1,73 +1,120 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { CaptureUpdateAction, Excalidraw } from "@excalidraw/excalidraw";
 import type { ExcalidrawElement } from "@excalidraw/excalidraw/element/types";
 import type { ExcalidrawImperativeAPI } from "@excalidraw/excalidraw/types";
 import "@excalidraw/excalidraw/index.css";
 import type { PipecatClient } from "@pipecat-ai/client-js";
 import {
-  arrowElements,
   type BoardOp,
-  crossOutElements,
+  BoardSequence,
+  fromBoard,
   isBoardOp,
-  shapeElements,
+  isBoardSnapshot,
+  isVoiceDevice,
+  lastSignal,
+  opElements,
   signalElements,
 } from "./board";
-import { fetchLessons, type LessonEntry, lessonLabel } from "./lessons";
+import { boardLink, deviceId, type LinkState } from "./boardLink";
+import { fetchLessons, type LessonEntry, lessonLabel, startLesson } from "./lessons";
 import { StrokeLayer } from "./strokeLayer";
 import { voiceClient } from "./voice";
 
 declare global {
   interface Window {
-    // Where server messages enter the board; tests drive the board through it.
+    // Where server messages enter the board; tests drive and read the board through it.
     __tizzai?: {
       receive: (message: unknown) => void;
       api: ExcalidrawImperativeAPI;
-      // True once every board operation received so far has been drawn.
+      /** True once every board operation received so far has been drawn. */
       idle: () => boolean;
+      /** Drops the board connection as a network failure would, for `ms`. */
+      dropBoard: (ms: number) => void;
+      /** Whether this device's microphone is live. */
+      micLive: () => boolean;
     };
   }
 }
 
 export function App() {
+  const device = useMemo(deviceId, []);
   const [api, setApi] = useState<ExcalidrawImperativeAPI | null>(null);
   const [status, setStatus] = useState("idle");
   const [lessons, setLessons] = useState<LessonEntry[]>([]);
   const [lesson, setLesson] = useState("");
+  const [linkState, setLinkState] = useState<LinkState>("conectando");
+  const [voiceDevice, setVoiceDevice] = useState<string | null | undefined>(undefined); // undefined: not heard yet
   const client = useRef<PipecatClient | null>(null);
-  const pending = useRef<BoardOp[]>([]);
-  const lastSeq = useRef(0);
+  const link = useRef<ReturnType<typeof boardLink> | null>(null);
+  const sequence = useRef(new BoardSequence());
+  const early = useRef<unknown[]>([]); // messages that came before the board was ready
   const svg = useRef<SVGSVGElement>(null);
   const layer = useRef<StrokeLayer | null>(null);
-  // Board operations are drawn one after another, in sequence order.
+  // Board work is done one step after another: a live operation is drawn stroke by
+  // stroke, a snapshot is applied at once. A snapshot makes the steps queued before
+  // it moot: each step belongs to a generation, and a snapshot starts a new one.
   const queue = useRef<Promise<void>>(Promise.resolve());
   const queued = useRef(0);
+  const generation = useRef(0);
 
-  const apply = useCallback(
-    (op: BoardOp) => {
-      if (!api || !layer.current) {
-        pending.current.push(op);
-        return;
-      }
-      if (op.seq <= lastSeq.current) return; // already applied
-      lastSeq.current = op.seq;
-      const strokes = layer.current;
-      queued.current += 1;
-      queue.current = queue.current
-        .then(() => draw(api, strokes, op))
-        .catch((error) => console.error("board operation failed", op, error))
-        .finally(() => {
-          queued.current -= 1;
-        });
-    },
-    [api],
-  );
+  const releaseVoice = useCallback(async () => {
+    const voice = client.current;
+    client.current = null;
+    voice?.tracks().local.audio?.stop();
+    await voice?.disconnect();
+  }, []);
+
+  const enqueue = useCallback((step: () => Promise<void> | void) => {
+    const mine = generation.current;
+    queued.current += 1;
+    queue.current = queue.current
+      .then(() => (mine === generation.current ? step() : undefined))
+      .catch((error) => console.error("board step failed", error))
+      .finally(() => {
+        queued.current -= 1;
+      });
+  }, []);
 
   const receive = useCallback(
     (message: unknown) => {
-      if (isBoardOp(message)) apply(message);
+      const strokes = layer.current;
+      if (!api || !strokes) {
+        early.current.push(message);
+        return;
+      }
+      if (isBoardSnapshot(message)) {
+        // The server's board replaces ours, at once; what the learner has not sent yet stays.
+        generation.current += 1;
+        strokes.finish();
+        const ops = sequence.current.reset(message);
+        const replayed = ops.filter((op) => op.seq <= message.seq);
+        enqueue(() => replay(api, strokes, replayed));
+        for (const op of ops.filter((op) => op.seq > message.seq)) enqueue(() => draw(api, strokes, op));
+      } else if (isBoardOp(message)) {
+        for (const op of sequence.current.receive(message)) enqueue(() => draw(api, strokes, op));
+      } else if (isVoiceDevice(message)) {
+        setVoiceDevice(message.device);
+        // The voice moved to another device: let go of the microphone and speaker.
+        // Not on "nobody": that can be the end of the previous session, arriving on
+        // the board link after this device has started the new one.
+        if (message.device && message.device !== device && client.current) void releaseVoice();
+      }
     },
-    [apply],
+    [api, device, enqueue, releaseVoice],
   );
+
+  const receiveRef = useRef(receive);
+  receiveRef.current = receive;
+
+  useEffect(() => {
+    const board = boardLink({
+      device,
+      onMessage: (message) => receiveRef.current(message),
+      onState: setLinkState,
+    });
+    link.current = board;
+    return () => board.close();
+  }, [device]);
 
   useEffect(() => {
     if (!api || !svg.current) return;
@@ -76,13 +123,24 @@ export function App() {
     const follow = () => strokes.followView();
     const unsubscribe = [api.onScrollChange(follow), api.onChange(follow)];
     window.addEventListener("resize", follow);
-    for (const op of pending.current.splice(0)) apply(op);
-    window.__tizzai = { receive, api, idle: () => queued.current === 0 };
     return () => {
       unsubscribe.forEach((u) => u());
       window.removeEventListener("resize", follow);
+      layer.current = null;
     };
-  }, [api, apply, receive]);
+  }, [api]);
+
+  useEffect(() => {
+    if (!api || !layer.current) return;
+    for (const message of early.current.splice(0)) receive(message);
+    window.__tizzai = {
+      receive,
+      api,
+      idle: () => queued.current === 0,
+      dropBoard: (ms) => link.current?.drop(ms),
+      micLive: () => client.current?.tracks().local.audio?.readyState === "live",
+    };
+  }, [api, receive]);
 
   useEffect(() => {
     fetchLessons()
@@ -93,9 +151,9 @@ export function App() {
       .catch(() => setStatus("error: no puedo listar las lecciones"));
   }, []);
 
-  const start = async () => {
+  const takeVoice = async () => {
     // Starting from a click lets the browser play the tutor's voice.
-    client.current = voiceClient(lesson, { onServerMessage: receive, onStatus: setStatus });
+    client.current = voiceClient({ device, onServerMessage: receive, onStatus: setStatus });
     setStatus("connecting");
     try {
       await client.current.connect();
@@ -104,12 +162,29 @@ export function App() {
     }
   };
 
-  const stop = async () => {
-    await client.current?.disconnect();
-    client.current = null;
+  const start = async () => {
+    setStatus("connecting");
+    try {
+      const problems = await startLesson(lesson);
+      if (problems.length) {
+        setStatus(`error: ${problems.join("; ")}`);
+        return;
+      }
+    } catch (error) {
+      setStatus(`error: ${String(error)}`);
+      return;
+    }
+    await takeVoice();
   };
 
-  const live = status !== "idle" && status !== "disconnected" && !status.startsWith("error");
+  const voice =
+    voiceDevice === undefined
+      ? ""
+      : voiceDevice === device
+        ? "Tienes la voz"
+        : voiceDevice
+          ? "La voz está en otro dispositivo"
+          : "Nadie tiene la voz";
 
   return (
     <div style={{ height: "100%", position: "relative" }}>
@@ -121,11 +196,26 @@ export function App() {
           canvasActions: { loadScene: false, saveToActiveFile: false, export: false, saveAsImage: false },
         }}
       />
-      <div style={{ position: "absolute", right: 72, bottom: 16, zIndex: 10, display: "flex", gap: 8, alignItems: "center", fontFamily: "system-ui" }}>
+      <div
+        style={{
+          position: "absolute",
+          right: 72,
+          bottom: 16,
+          zIndex: 10,
+          display: "flex",
+          gap: 8,
+          alignItems: "center",
+          fontFamily: "system-ui",
+        }}
+      >
+        <span>
+          Pizarra <span data-testid="board">{linkState}</span>
+        </span>
+        <span data-testid="voice">{voice}</span>
         <span data-testid="status">{status}</span>
         <label>
           Lección{" "}
-          <select value={lesson} onChange={(e) => setLesson(e.target.value)} disabled={live}>
+          <select value={lesson} onChange={(e) => setLesson(e.target.value)} disabled={!!voiceDevice}>
             {lessons.map((l) => (
               <option key={`${l.private}-${l.id}`} value={l.id} disabled={l.problems.length > 0}>
                 {lessonLabel(l)}
@@ -133,8 +223,12 @@ export function App() {
             ))}
           </select>
         </label>
-        {live ? (
-          <button onClick={stop}>Terminar</button>
+        {voiceDevice === device ? (
+          <button onClick={releaseVoice}>Terminar</button>
+        ) : voiceDevice ? (
+          <button onClick={takeVoice} data-testid="take-voice">
+            Usar este dispositivo para la voz
+          </button>
         ) : (
           <button onClick={start} data-testid="start" disabled={!lesson}>
             Empezar la lección
@@ -151,30 +245,34 @@ export function App() {
   );
 }
 
-/** Apply one board operation: draw it on the stroke layer and commit it to the board. */
+/** Apply a snapshot at once, without drawing: the board's elements and its current signal. */
+async function replay(api: ExcalidrawImperativeAPI, strokes: StrokeLayer, ops: readonly BoardOp[]) {
+  const board = new Map<string, ExcalidrawElement>();
+  for (const op of ops) {
+    const { elements, changed } = opElements(op, (id) => board.get(id));
+    for (const e of [...changed, ...elements]) board.set(e.id, e);
+  }
+  const unsent = api.getSceneElements().filter((e) => !fromBoard(e));
+  api.updateScene({ elements: [...board.values(), ...unsent], captureUpdate: CaptureUpdateAction.NEVER });
+  strokes.clearSignal();
+  const signal = lastSignal(ops);
+  const shape = signal && board.get(signal.shape_id);
+  if (signal && shape) {
+    await strokes.signal(signal.shape_id, signal.mark, signalElements(signal.shape_id, signal.mark, shape), false);
+  }
+}
+
+/** Apply one live board operation: draw it on the stroke layer and commit it to the board. */
 async function draw(api: ExcalidrawImperativeAPI, strokes: StrokeLayer, op: BoardOp) {
   const onBoard = (id: string) => api.getSceneElements().find((e) => e.id === id);
   switch (op.op) {
-    case "add-shape": {
-      const elements = shapeElements(op.shape);
-      await bringIntoView(api, elements);
-      await strokes.draw(op.shape.id, elements);
-      return;
-    }
-    case "connect": {
-      const from = onBoard(op.arrow.from);
-      const to = onBoard(op.arrow.to);
-      if (!from || !to) return;
-      const { elements, shapes } = arrowElements(op.arrow, from, to);
-      await bringIntoView(api, elements);
-      await strokes.draw(op.arrow.id, elements, shapes);
-      return;
-    }
+    case "add-shape":
+    case "connect":
     case "cross-out": {
-      const shape = onBoard(op.shape_id);
-      if (!shape) return;
-      await bringIntoView(api, [shape]);
-      await strokes.draw(`cross:${op.shape_id}`, crossOutElements(op.shape_id, shape));
+      const { elements, changed } = opElements(op, onBoard);
+      if (elements.length === 0) return;
+      await bringIntoView(api, elements);
+      await strokes.draw(strokeId(op), elements, changed);
       return;
     }
     case "signal": {
@@ -193,6 +291,19 @@ async function draw(api: ExcalidrawImperativeAPI, strokes: StrokeLayer, op: Boar
       if (shape) await moveView(api, [shape]);
       return;
     }
+  }
+}
+
+function strokeId(op: BoardOp): string {
+  switch (op.op) {
+    case "add-shape":
+      return op.shape.id;
+    case "connect":
+      return op.arrow.id;
+    case "cross-out":
+      return `cross:${op.shape_id}`;
+    default:
+      return op.op;
   }
 }
 

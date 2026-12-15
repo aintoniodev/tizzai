@@ -6,7 +6,7 @@ Lessons are written to temporary folders here, as YAML text, the way an author w
 import textwrap
 
 import pytest
-from tizzai.lesson import LessonError, load_lesson
+from tizzai.lesson import LessonError, Source, load_lesson
 
 GOOD = """\
 title: Una lección de prueba
@@ -167,3 +167,36 @@ def test_every_lesson_in_the_repository_passes_the_checker():
     assert public
     for path in public:
         load_lesson(path)
+
+
+SOURCES = """\
+sources:
+  - title: Evals for AI Engineers
+    author: Shreya Shankar y Hamel Husain
+  - title: Una página sobre jueces
+    url: https://example.org/jueces
+"""
+
+
+def test_a_lesson_lists_its_sources(tmp_path):
+    lesson = load_lesson(write(tmp_path, GOOD + SOURCES))
+    assert lesson.sources == (
+        Source(title="Evals for AI Engineers", author="Shreya Shankar y Hamel Husain"),
+        Source(title="Una página sobre jueces", url="https://example.org/jueces"),
+    )
+
+
+def test_a_source_without_a_title_is_rejected(tmp_path):
+    broken = GOOD + SOURCES.replace("  - title: Una página sobre jueces\n    url", "  - url")
+    assert problems_of(tmp_path, broken) == ["source 2 has no title"]
+
+
+def test_a_misspelt_source_field_is_rejected(tmp_path):
+    broken = GOOD + SOURCES.replace("author:", "autor:")
+    assert problems_of(tmp_path, broken) == ["source 1 has an unknown field 'autor'"]
+
+
+def test_sources_must_be_a_list(tmp_path):
+    assert problems_of(tmp_path, GOOD + "sources: un libro\n") == [
+        "sources must be a list of sources, each with a title"
+    ]

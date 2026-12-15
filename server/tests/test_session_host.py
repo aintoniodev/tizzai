@@ -1,0 +1,158 @@
+"""The session server's front door: a device chooses the lesson, and every device sees its board.
+
+These go through the server's real routes (FastAPI's test client), as the board does.
+"""
+
+from pathlib import Path
+
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+from tizzai.bot import lesson_routes
+from tizzai.host import SessionHost, add_board_routes
+from tizzai.lessons import LessonCatalog
+from tizzai.session import Session
+from tizzai.testing import FAKE_MODEL
+
+PUBLIC = Path(__file__).parents[2] / "lessons"
+
+
+def server(tmp_path, private: Path | None = None) -> tuple[TestClient, SessionHost]:
+    catalog = LessonCatalog(PUBLIC, private)
+    host = SessionHost(
+        lambda lesson: Session(
+            catalog.path(lesson or "juez-en-dos-trazos"),
+            trace_dir=tmp_path / "sessions",
+            model=FAKE_MODEL,
+        )
+    )
+    app = FastAPI()
+    app.include_router(lesson_routes(catalog))
+    add_board_routes(app, host)
+    return TestClient(app), host
+
+
+def test_the_session_gives_the_lesson_the_device_chose(tmp_path):
+    client, host = server(tmp_path)
+
+    response = client.post("/api/session", json={"lesson": "validar-un-juez"})
+
+    assert response.status_code == 200
+    assert host.session.lesson.id == "validar-un-juez"
+
+
+def test_a_lesson_that_does_not_exist_is_refused_and_the_session_goes_on(tmp_path):
+    client, host = server(tmp_path)
+    client.post("/api/session", json={"lesson": "validar-un-juez"})
+
+    response = client.post("/api/session", json={"lesson": "no-existe"})
+
+    assert response.status_code == 422
+    assert response.json()["problems"] == ["there is no lesson 'no-existe'"]
+    assert host.session.lesson.id == "validar-un-juez"
+
+
+def test_a_broken_lesson_is_refused_with_its_problems(tmp_path):
+    private = tmp_path / "private"
+    private.mkdir()
+    (private / "roto.yaml").write_text("title: Roto\nlanguage: es\n", encoding="utf-8")
+    client, _ = server(tmp_path, private)
+
+    response = client.post("/api/session", json={"lesson": "roto"})
+
+    assert response.status_code == 422
+    assert "the lesson has no narrative thread" in response.json()["problems"]
+
+
+def test_choosing_the_lesson_already_given_keeps_the_session(tmp_path):
+    client, host = server(tmp_path)
+    client.post("/api/session", json={"lesson": "validar-un-juez"})
+    session = host.session
+    session.go_to_segment(session.lesson.segments[1].id)
+
+    client.post("/api/session", json={"lesson": "validar-un-juez"})
+
+    assert host.session is session
+    assert host.session.current_segment is session.lesson.segments[1]
+
+
+def test_choosing_another_lesson_gives_every_device_an_empty_board(tmp_path):
+    client, host = server(tmp_path)
+    client.post("/api/session", json={"lesson": "juez-en-dos-trazos"})
+    lesson = host.session.lesson
+    host.session.board.add_shape(lesson.segments[0].shapes[0])
+
+    with client.websocket_connect("/api/board?device=ipad") as ipad:
+        assert ipad.receive_json()["seq"] == 1
+        ipad.receive_json()  # who has the voice
+
+        client.post("/api/session", json={"lesson": "validar-un-juez"})
+
+        assert ipad.receive_json() == {"type": "board-snapshot", "seq": 0, "ops": []}
+    assert host.session.lesson.id == "validar-un-juez"
+
+
+def test_a_board_device_alone_sees_an_empty_board_and_starts_no_session(tmp_path):
+    client, host = server(tmp_path)
+
+    with client.websocket_connect("/api/board?device=ipad") as ipad:
+        assert ipad.receive_json() == {"type": "board-snapshot", "seq": 0, "ops": []}
+        assert ipad.receive_json() == {"type": "voice-device", "device": None}
+
+    assert not list((tmp_path / "sessions").glob("*"))
+
+
+def test_every_device_gets_each_new_operation_once_in_order_and_a_late_one_the_snapshot(
+    tmp_path,
+):
+    client, host = server(tmp_path)
+    client.post("/api/session", json={"lesson": "juez-en-dos-trazos"})
+    board = host.session.board
+    respuesta, juez = (s for segment in host.session.lesson.segments for s in segment.shapes)
+
+    with (
+        client.websocket_connect("/api/board?device=laptop") as laptop,
+        client.websocket_connect("/api/board?device=ipad") as ipad,
+    ):
+        for device in (laptop, ipad):
+            device.receive_json()  # the empty board
+            device.receive_json()  # who has the voice
+        board.add_shape(respuesta)
+        board.add_shape(juez)
+        board.connect("respuesta", "juez", "lo evalúa")
+        board.cross_out("respuesta")
+        board.signal("juez", "underline")
+        live = {
+            name: [device.receive_json() for _ in range(5)]
+            for name, device in (("laptop", laptop), ("ipad", ipad))
+        }
+
+        with client.websocket_connect("/api/board?device=tablet") as late:
+            snapshot = late.receive_json()
+
+    kinds = ["add-shape", "add-shape", "connect", "cross-out", "signal"]
+    assert [op["op"] for op in live["laptop"]] == kinds
+    assert [op["seq"] for op in live["laptop"]] == [1, 2, 3, 4, 5]
+    assert live["ipad"] == live["laptop"]
+    assert snapshot == {"type": "board-snapshot", "seq": 5, "ops": live["laptop"]}
+
+
+def test_any_device_can_pause_and_resume_the_lesson_with_its_button(tmp_path):
+    client, host = server(tmp_path)
+    client.post("/api/session", json={"lesson": "juez-en-dos-trazos"})
+
+    with (
+        client.websocket_connect("/api/board?device=laptop") as laptop,
+        client.websocket_connect("/api/board?device=ipad") as ipad,
+    ):
+        for device in (laptop, ipad):
+            device.receive_json()  # the empty board
+            device.receive_json()  # who has the voice
+        ipad.send_json({"type": "pause"})
+        paused = laptop.receive_json()
+        assert ipad.receive_json() == paused
+        laptop.send_json({"type": "resume"})
+        resumed = ipad.receive_json()
+
+    assert (paused["op"], paused["reason"]) == ("freeze", "pause")
+    assert resumed["op"] == "unfreeze"
+    assert not host.session.paused

@@ -84,6 +84,7 @@ class Session:
         self.context = LLMContext()
         # What each tool call did, by tool call id, until its handler tells the tutor.
         self._results: dict[str, dict] = {}
+        self._started = False
 
     @property
     def trace_path(self) -> Path:
@@ -127,12 +128,38 @@ class Session:
         return Pipeline([p for p in processors if p is not None])
 
     async def start(self, worker: PipelineWorker) -> None:
-        """Start giving the lesson: the device is ready to hear the tutor and show the board."""
+        """Start giving the lesson, or go on with it: a voice device is ready to hear the tutor.
+
+        A session outlives its voice connections. When the voice moves to another
+        device, a new pipeline starts on the same context, so the tutor goes on
+        from where it stopped instead of starting over.
+        """
         self._worker = worker
-        self.context.add_message(
-            {"role": "developer", "content": "The learner is ready. Start the lesson now."}
-        )
+        if self._started:
+            content = (
+                "The learner's voice now comes from another device. "
+                "Go on with the lesson from where you stopped; do not start over."
+            )
+        else:
+            content = "The learner is ready. Start the lesson now."
+        self._started = True
+        self.context.add_message({"role": "developer", "content": content})
         await worker.queue_frames([LLMRunFrame()])
+
+    def voice_device_changed(self, device: str | None) -> None:
+        self.trace.record("voice_device", device=device)
+        if device is None:
+            self._worker = None
+
+    async def press(self, button: str) -> None:
+        """A device pressed the pause or resume button."""
+        if self._worker is not None:
+            # The voice pipeline's gate silences or wakes the tutor.
+            await self._worker.queue_frame(RTVIClientMessageFrame(msg_id="board", type=button))
+        elif button == PAUSE:
+            self.pause("button")
+        elif button == RESUME:
+            self.resume("button")
 
     def end(self) -> None:
         if self.current_segment:
@@ -152,6 +179,45 @@ class Session:
             self.current_segment = segment
             self.trace.record("segment_started", segment=segment.id)
         return True
+
+    # The connection to the speech-to-speech service.
+
+    def connection_closing(self, time_left: float | None) -> None:
+        """The service has said it will close the connection in ``time_left`` seconds."""
+        self.trace.record("connection_closing", time_left=time_left)
+
+    def reconnecting(self, reason: str, resumption_handle: str | None) -> None:
+        """The service is opening a new connection, resuming with ``resumption_handle``.
+
+        The board lives on the server, so it carries on as it is.
+        """
+        self.trace.record("reconnection", reason=reason, resumption_handle=resumption_handle)
+
+    def resume_note(self) -> str:
+        """What the tutor is told when a reconnection cut it off mid-reply."""
+        drawn = {op["shape"]["id"] for op in self.board.ops if op["op"] == "add-shape"}
+        segment = self.current_segment
+        shapes = [s for seg in self.lesson.segments for s in seg.shapes]
+        on_board = ", ".join(f'"{s.id}"' for s in shapes if s.id in drawn)
+        to_draw = [
+            f'call {tutor.DRAW_SHAPE} with shape_id "{line.names}" just before you say: '
+            f'"{line.say}"'
+            for line in (segment.script if segment else ())
+            if line.names and line.names not in drawn
+        ]
+        note = (
+            "The connection dropped while you were speaking and is back now. Carry on "
+            "with the segment from the sentence where you stopped; do not start it again."
+        )
+        if segment:
+            note += f' You were giving segment "{segment.id}": {segment.idea}'
+        if on_board:
+            note += f" Already on the board, so do not draw them again: {on_board}."
+        if to_draw:
+            note += " Still to draw: " + "; ".join(to_draw) + "."
+        else:
+            note += " If you had already finished the segment, wait for the learner."
+        return note
 
     def apply_tool_call(self, call: FunctionCallFromLLM) -> list[dict]:
         """Apply a tutor tool call to the session; return the board operations it made."""
@@ -300,9 +366,10 @@ class BoardRelay(BaseLLMExtension):
         return function_calls
 
 
-# The buttons a device sends as RTVI client messages.
+# The buttons a device presses, over the board WebSocket (or as RTVI client messages).
 PAUSE = "pause"
 RESUME = "resume"
+BUTTONS = (PAUSE, RESUME)
 
 
 @dataclass
