@@ -1,0 +1,3 @@
+# Private lessons live outside the repository
+
+The engine and the generic lessons are public under Apache-2.0. Some lessons cannot be: those built on a company's internal data, and those derived from copyrighted books. These private lessons live in a folder outside the repository, and Tizzai reads them from a configured path. Lessons in the repository are written in our own words, never copied from a source. We keep the private ones out entirely, rather than gitignored inside, because public git history cannot be unpublished, and a folder that is never inside the repo cannot be committed by mistake.

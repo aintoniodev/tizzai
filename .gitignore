@@ -1,0 +1,27 @@
+# secrets
+.env
+.env.*
+!.env.example
+
+# private lessons belong outside the repo (ADR-0004); this catches accidents
+lessons-private/
+
+# recorded sessions stay on the machine that recorded them
+sessions/
+
+# python
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+.ruff_cache/
+
+# node
+node_modules/
+dist/
+.vite/
+
+# os / editors
+.DS_Store
+.idea/
+.vscode/

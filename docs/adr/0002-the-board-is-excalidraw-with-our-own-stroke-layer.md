@@ -1,0 +1,3 @@
+# The board is Excalidraw with our own stroke layer
+
+tldraw has the richer API for agents, but it is source-available, not open source. Production needs a license key; the free hobby key keeps a watermark and forbids commercial use. Excalidraw is MIT and already has the hand-drawn look we want, and the learner can annotate on it with a pencil. Its editor does not animate new shapes. So Tizzai adds its own layer: it draws each new shape stroke by stroke, following the dash-offset draw-on pattern of Excalidraw's official MCP server, and it marks signals. The finished shapes stay ordinary Excalidraw elements on the shared board.
