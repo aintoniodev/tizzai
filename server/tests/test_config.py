@@ -1,7 +1,6 @@
 """The configuration names only free-tier models and reads the API key from .env."""
 
 import pytest
-
 from tizzai.config import FREE_TIER_MODELS, ConfigError, load_config
 
 
@@ -31,7 +30,9 @@ def test_gemini_4_live_is_the_default_model(tmp_path, monkeypatch):
 
 def test_gemini_3_8_live_can_be_chosen_as_the_fallback(tmp_path, monkeypatch):
     monkeypatch.delenv("TIZZAI_MODEL", raising=False)
-    config = load_config(write_env(tmp_path, "GEMINI_API_KEY=k\nTIZZAI_MODEL=models/gemini-3.8-live\n"))
+    config = load_config(
+        write_env(tmp_path, "GEMINI_API_KEY=k\nTIZZAI_MODEL=models/gemini-3.8-live\n")
+    )
     assert config.model == "models/gemini-3.8-live"
 
 

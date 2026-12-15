@@ -34,6 +34,7 @@ from pipecat.frames.frames import (
     TTSTextFrame,
 )
 from pipecat.observers.base_observer import BaseObserver, FramePushed
+from pipecat.processors.frame_processor import FrameDirection
 
 
 class Trace:
@@ -98,6 +99,9 @@ class TraceObserver(BaseObserver):
             self._trace.record("interruption")
         elif isinstance(frame, TranscriptionFrame):
             self._trace.record("learner_said", text=frame.text)
+        elif data.direction == FrameDirection.UPSTREAM:
+            # The output transport pushes its speaking frames both ways; keep one.
+            return
         elif isinstance(frame, BotStartedSpeakingFrame):
             self._trace.record("tutor_started_speaking")
         elif isinstance(frame, BotStoppedSpeakingFrame):

@@ -30,3 +30,9 @@ addopts = "-m 'not live'"
 
 [project.scripts]
 tizzai = "tizzai.bot:main"
+
+[tool.ruff]
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]

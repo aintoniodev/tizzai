@@ -27,7 +27,9 @@ async def bot(runner_args: RunnerArguments) -> None:
     """Pipecat's runner calls this once per device that connects."""
     config = load_config()
     transport = await create_transport(runner_args, transport_params)
-    session = Session(load_lesson(config.lesson_path), trace_dir=config.trace_dir, model=config.model)
+    session = Session(
+        load_lesson(config.lesson_path), trace_dir=config.trace_dir, model=config.model
+    )
     logger.info(f"Session trace: {session.trace_path}")
 
     pipeline = session.pipeline(

@@ -92,7 +92,9 @@ class Session:
             result = {"ok": False, "error": f"no shape {shape_id!r} in this lesson"}
         else:
             result = {"ok": True}
-        # SILENT: the tutor takes the result in without speaking about it.
+        # WHEN_IDLE (run_llm=True): Gemini goes on speaking once the result is in.
+        # SILENT (run_llm=False) left both 3.8 Live and 4 Live quiet after the
+        # first draw call in the live test.
         await params.result_callback(result, properties=FunctionCallResultProperties(run_llm=True))
 
 

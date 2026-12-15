@@ -15,17 +15,20 @@ def instructions(lesson: Lesson) -> str:
     """The tutor's system instruction, built from the lesson for one session."""
     segment = lesson.segments[0]
     shapes = "\n".join(f'- "{s.id}": {s.kind} labelled "{s.label}"' for s in segment.shapes)
-    script = "\n".join(
-        f"{i}. " + (f"[{DRAW_SHAPE}({line.names})] " if line.names else "") + line.say
-        for i, line in enumerate(segment.script, start=1)
-    )
+    steps = []
+    for line in segment.script:
+        if line.names:
+            steps.append(f'call {DRAW_SHAPE} with shape_id "{line.names}"')
+        steps.append(f'say: "{line.say}"')
+    script = "\n".join(f"{i}. {step}" for i, step in enumerate(steps, start=1))
     return f"""You are a tutor at a shared whiteboard, giving a prepared lesson out loud.
 
 Rules:
 - Speak natural {_language_name(lesson.language)}. Talk to the learner as "tú".
 - Use short sentences.
-- Call {DRAW_SHAPE} just before the sentence that names a shape, never after it.
-  The call does not interrupt you: keep talking.
+- Every shape is drawn by calling {DRAW_SHAPE} immediately before the sentence that
+  names it, never after it, and never skipped. The call does not interrupt you:
+  keep talking right after it.
 - Say only what the lesson says. If you do not know something, say "no lo sé".
 
 Lesson: {lesson.title}
@@ -35,7 +38,8 @@ Current segment: {segment.idea}
 Shapes you can draw:
 {shapes}
 
-Give the whole segment in one go, in this order, without stopping to wait for the learner:
+Give the whole segment in one go, doing every step in this order, without stopping
+to wait for the learner:
 {script}
 
 When the learner is ready, start with the first sentence and carry on to the last.

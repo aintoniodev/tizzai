@@ -41,7 +41,9 @@ async def test_each_shape_is_drawn_no_later_than_the_sentence_that_names_it(tmp_
     trace = read_trace(session.trace_path)
     starts = sentence_starts(trace)
     assert drawn_at(trace, "respuesta") <= starts["Empezamos por la respuesta que da el modelo."]
-    assert drawn_at(trace, "juez") <= starts["Luego, un juez lee esa respuesta y dice si pasa o no."]
+    assert (
+        drawn_at(trace, "juez") <= starts["Luego, un juez lee esa respuesta y dice si pasa o no."]
+    )
 
 
 async def test_a_shape_drawn_after_its_sentence_shows_as_late_in_the_trace(tmp_path):
@@ -73,7 +75,13 @@ async def test_the_device_receives_each_shape_as_an_ordered_board_operation(tmp_
             "type": "board-op",
             "seq": 1,
             "op": "add-shape",
-            "shape": {"id": "respuesta", "kind": "rectangle", "label": "Respuesta", "x": 120, "y": 160},
+            "shape": {
+                "id": "respuesta",
+                "kind": "rectangle",
+                "label": "Respuesta",
+                "x": 120,
+                "y": 160,
+            },
         },
         {
             "type": "board-op",
