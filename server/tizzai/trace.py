@@ -18,6 +18,11 @@ started on the server's monotonic clock, and ``type``. Event types so far:
   tutor goes to it and ends when it goes to another one, or when the session ends.
 - ``learner_said``: ``text``.
 - ``interruption``.
+- ``annotation``: ``device``, ``id``, ``kind``, ``description`` (the sentence the
+  tutor is given), ``encircles``, ``touches``, ``points_at``, ``near`` (shape
+  ids) and ``text``: the learner drew or changed a mark. Its ``board_op``
+  (``annotation-added``) comes just before it.
+- ``annotation_removed``: ``device``, ``id``: the learner erased a mark.
 - ``voice_device``: ``device``, the device that now carries the microphone and
   speaker (``None`` when no device does).
 - ``session_ended``.

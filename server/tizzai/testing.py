@@ -117,7 +117,8 @@ class FakeTutor(LLMService):
 
     ``replies`` is a list of replies; each reply is a list of :func:`say` and
     :func:`draw` steps. The first reply starts when the session starts the lesson;
-    each later one when the learner speaks.
+    each later one when the learner speaks, or when the session tells the tutor
+    something it should answer (a learner's mark on the board; see ``heard``).
     """
 
     @classmethod

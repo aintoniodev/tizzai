@@ -66,7 +66,30 @@ export interface MoveView {
   shape_id: string;
 }
 
-export type BoardOp = AddShape | Signal | ClearSignal | CrossOut | Connect | MoveView;
+/** A learner's mark, put on the board or changed (same id); `element.customData.by` is "learner". */
+export interface AnnotationAdded {
+  type: "board-op";
+  seq: number;
+  op: "annotation-added";
+  element: ExcalidrawElement;
+}
+
+export interface AnnotationRemoved {
+  type: "board-op";
+  seq: number;
+  op: "annotation-removed";
+  id: string;
+}
+
+export type BoardOp =
+  | AddShape
+  | Signal
+  | ClearSignal
+  | CrossOut
+  | Connect
+  | MoveView
+  | AnnotationAdded
+  | AnnotationRemoved;
 
 /** The board so far: its operations in order. Applying them rebuilds the board. */
 export interface BoardSnapshot {
@@ -123,13 +146,22 @@ export function fromBoard(element: { customData?: Record<string, unknown> }): bo
   return element.customData?.by !== undefined;
 }
 
-/** What a board operation draws: the elements it adds, and the elements on the board it changes. */
+/**
+ * What a board operation draws: the elements it adds, the elements on the board it
+ * changes, and the ids of the elements it takes off the board.
+ */
 export interface OpStrokes {
   elements: readonly ExcalidrawElement[];
   changed: readonly ExcalidrawElement[];
+  removed?: readonly string[];
 }
 
 const NOTHING: OpStrokes = { elements: [], changed: [] };
+
+/** Whether an element is one of the learner's marks, as the server sent it back. */
+export function fromLearner(element: { customData?: Record<string, unknown> }): boolean {
+  return element.customData?.by === "learner";
+}
 
 /**
  * What a board operation draws on the board, given the elements already on it
@@ -152,6 +184,10 @@ export function opElements(op: BoardOp, onBoard: (id: string) => ExcalidrawEleme
       if (!shape) return NOTHING;
       return { elements: byTutor(crossOutElements(op.shape_id, shape)), changed: [] };
     }
+    case "annotation-added":
+      return onBoard(op.element.id) ? { elements: [], changed: [op.element] } : { elements: [op.element], changed: [] };
+    case "annotation-removed":
+      return { elements: [], changed: [], removed: [op.id] };
     default:
       return NOTHING;
   }

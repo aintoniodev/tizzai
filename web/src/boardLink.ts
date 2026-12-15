@@ -1,5 +1,6 @@
 // Every device's link to the board on the session server: a WebSocket that reconnects
 // on its own. On each (re)connect the server sends a snapshot, then live messages.
+// The device sends the learner's marks the other way (see marks.ts).
 
 export type LinkState = "conectando" | "conectada" | "desconectada";
 
@@ -42,6 +43,10 @@ export function boardLink(handlers: {
   open();
 
   return {
+    /** Sends a message to the server; dropped while the link is down (the next snapshot catches up). */
+    send(message: unknown) {
+      if (socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify(message));
+    },
     /** Drops the connection as a network failure would, and stays away for `ms`. */
     drop(ms: number) {
       const ws = socket;
