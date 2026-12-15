@@ -11,6 +11,7 @@ from pathlib import Path
 
 from fastapi import APIRouter
 from loguru import logger
+from pipecat.audio.vad.silero import SileroVADAnalyzer
 from pipecat.pipeline.worker import PipelineParams, PipelineWorker, ProcessorUnusablePolicy
 from pipecat.runner.types import RunnerArguments
 from pipecat.runner.utils import create_transport
@@ -47,6 +48,8 @@ async def bot(runner_args: RunnerArguments) -> None:
         gemini_live(config, session),
         transport_in=transport.input(),
         transport_out=transport.output(),
+        # Marks when the learner starts and stops speaking, for the trace only.
+        vad=SileroVADAnalyzer(),
     )
     worker = PipelineWorker(
         pipeline,

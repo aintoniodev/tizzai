@@ -2751,7 +2751,7 @@ dev = [
 
 [package.metadata]
 requires-dist = [
-    { name = "pipecat-ai", extras = ["google", "webrtc", "runner"], specifier = "==1.18.0" },
+    { name = "pipecat-ai", extras = ["google", "webrtc", "runner", "silero"], specifier = "==1.18.0" },
     { name = "python-dotenv", specifier = ">=1.0" },
     { name = "pyyaml", specifier = ">=6.0" },
 ]
