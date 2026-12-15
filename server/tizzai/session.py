@@ -191,6 +191,45 @@ class Session:
             self.trace.record("segment_started", segment=segment.id)
         return True
 
+    # The connection to the speech-to-speech service.
+
+    def connection_closing(self, time_left: float | None) -> None:
+        """The service has said it will close the connection in ``time_left`` seconds."""
+        self.trace.record("connection_closing", time_left=time_left)
+
+    def reconnecting(self, reason: str, resumption_handle: str | None) -> None:
+        """The service is opening a new connection, resuming with ``resumption_handle``.
+
+        The board lives on the server, so it carries on as it is.
+        """
+        self.trace.record("reconnection", reason=reason, resumption_handle=resumption_handle)
+
+    def resume_note(self) -> str:
+        """What the tutor is told when a reconnection cut it off mid-reply."""
+        drawn = {op["shape"]["id"] for op in self.board.ops if op["op"] == "add-shape"}
+        segment = self.current_segment
+        shapes = [s for seg in self.lesson.segments for s in seg.shapes]
+        on_board = ", ".join(f'"{s.id}"' for s in shapes if s.id in drawn)
+        to_draw = [
+            f'call {tutor.DRAW_SHAPE} with shape_id "{line.names}" just before you say: '
+            f'"{line.say}"'
+            for line in (segment.script if segment else ())
+            if line.names and line.names not in drawn
+        ]
+        note = (
+            "The connection dropped while you were speaking and is back now. Carry on "
+            "with the segment from the sentence where you stopped; do not start it again."
+        )
+        if segment:
+            note += f' You were giving segment "{segment.id}": {segment.idea}'
+        if on_board:
+            note += f" Already on the board, so do not draw them again: {on_board}."
+        if to_draw:
+            note += " Still to draw: " + "; ".join(to_draw) + "."
+        else:
+            note += " If you had already finished the segment, wait for the learner."
+        return note
+
     def apply_tool_call(self, call: FunctionCallFromLLM) -> dict | None:
         """Apply a tutor tool call to the session; return the board operation, if any."""
         arguments = dict(call.arguments)

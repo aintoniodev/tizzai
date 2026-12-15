@@ -26,3 +26,6 @@ segments:
     hints:
       - Fíjate en lo que entra en el juez y en lo que sale de él.
       - El juez no escribe la respuesta. ¿Qué decide sobre ella?
+sources:
+  - title: Evals for AI Engineers, capítulo sobre jueces LLM
+    author: Shreya Shankar y Hamel Husain

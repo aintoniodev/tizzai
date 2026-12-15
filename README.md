@@ -97,6 +97,14 @@ The model is Gemini 4 Live (`models/gemini-4-live`). To use Gemini 3.8 Live inst
 
 A lesson is one YAML file; its id is its file name. The format is described at the top of [`server/tizzai/lesson.py`](server/tizzai/lesson.py), and [`lessons/`](lessons/) holds the public ones. Every lesson is checked before a session gives it: each segment states one idea in one sentence, draws at least one shape, and has a check question and hints, and every shape it names is defined. The board lists broken lessons with their problems and will not start them.
 
+To prepare a lesson, ask Claude Code for one ("prepara una lección sobre …", with the topic and its sources): the project skill [`prepare-lesson`](.agents/skills/prepare-lesson/SKILL.md) writes it in our own words, lists its sources and checks it. To check a lesson by hand:
+
+```sh
+uv run tizzai-check lessons/validar-un-juez.yaml      # also requires sources, and every shape named
+uv run tizzai-check --private ~/tizzai-private-lessons/mi-leccion.yaml   # refuses a path inside the repo
+uv run tizzai-check --private-folder                  # prints the private lessons folder
+```
+
 Private lessons live in a folder outside the repository (ADR-0004). Point Tizzai at it in `.env`:
 
 ```sh
@@ -106,6 +114,10 @@ TIZZAI_PRIVATE_LESSONS=~/tizzai-private-lessons
 A folder inside the repository is refused. `TIZZAI_LESSON` names the lesson given when the board does not choose one (default `juez-en-dos-trazos`).
 
 Every session writes its trace, one JSON event per line, to `sessions/`, which git does not track.
+
+### Long sessions
+
+Gemini Live closes each connection after about 10 minutes. The server turns on context compression, and when Gemini says a connection will close (GoAway) it reconnects at the end of the tutor's reply with the latest session resumption handle. If a connection drops without warning, it reconnects with the handle at once. The board stays on the server, so it carries on as it was. Each reconnection shows in the trace as `connection_closing` and `reconnection` events.
 
 ## Tests
 
@@ -124,7 +136,7 @@ The board tests start their own session server (port 7869) and Vite (port 5199).
 The live tier spends free quota and never runs in CI. Run it by hand:
 
 ```sh
-uv run pytest -m live -s   # short real sessions on Gemini Live, no screen; print their traces
+uv run pytest -m live -s   # short real sessions on Gemini Live, no screen (one drops its connection mid-segment, one circles a shape); prints the traces
 # with the server running (uv run tizzai):
 cd web && npx playwright test -c playwright.live.config.ts   # real session over WebRTC, fake microphone
 ```

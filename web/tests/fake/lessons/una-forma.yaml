@@ -17,3 +17,5 @@ segments:
     check_question: ¿Qué forma hay en la pizarra?
     hints:
       - Mira la elipse.
+sources:
+  - title: Prueba del tablero de Tizzai

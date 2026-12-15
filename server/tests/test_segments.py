@@ -111,3 +111,40 @@ async def test_the_trace_records_when_each_segment_starts_and_ends(tmp_path):
     ]
     times = [e["t"] for e in trace]
     assert times == sorted(times)
+
+
+async def test_the_first_lesson_runs_whole_in_a_session(tmp_path):
+    lesson = load_lesson(Path(__file__).parents[2] / "lessons" / "validar-un-juez.yaml")
+    answers = [f"Respuesta {n}." for n in range(1, len(lesson.segments) + 1)]
+
+    session = await run_headless_session(
+        lesson, FakeTutor.obedient(), ScriptedLearner(says=answers), trace_dir=tmp_path
+    )
+
+    trace = read_trace(session.trace_path)
+    assert sentences(trace)[0]["text"] == lesson.thread
+    assert [e["segment"] for e in trace if e["type"] == "segment_started"] == [
+        "etiquetas-humanas",
+        "tasa-de-verdaderos-positivos",
+        "tasa-de-verdaderos-negativos",
+        "tasa-sesgada",
+        "corregir-la-tasa",
+    ]
+    said = [e.get("text") for e in trace if e["type"] in ("tutor_sentence", "learner_said")]
+    for segment, answer in zip(lesson.segments, answers, strict=True):
+        assert said[said.index(segment.check_question) + 1] == answer
+
+    drawn = [
+        e["op"]["shape"]["id"] for e in trace if e["type"] == "board_op" and "shape" in e["op"]
+    ]
+    assert set(drawn) == {shape.id for seg in lesson.segments for shape in seg.shapes}
+    for seg in lesson.segments:
+        for line in seg.script:
+            if line.names:
+                spoken = next(e["t"] for e in sentences(trace) if e["text"] == line.say)
+                assert any(
+                    e["t"] <= spoken
+                    for e in trace
+                    if e["type"] == "board_op" and e["op"].get("shape", {}).get("id") == line.names
+                ), f"{line.names!r} is not on the board when the tutor says {line.say!r}"
+    assert trace[-1]["type"] == "session_ended"
