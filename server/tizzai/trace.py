@@ -10,7 +10,10 @@ started on the server's monotonic clock, and ``type``. Event types so far:
 - ``tutor_started_speaking`` / ``tutor_stopped_speaking``: tutor audio started or
   stopped playing out of the output transport.
 - ``tool_call``: ``name``, ``arguments``.
-- ``board_op``: ``op``, the board operation sent to the devices.
+- ``board_op``: ``op``, the board operation sent to the devices (see
+  :mod:`tizzai.board` for the operations).
+- ``tool_refused``: ``name``, ``error``: a tool call the board could not take,
+  such as a signal on a shape not drawn yet. No board operation follows it.
 - ``segment_started`` / ``segment_ended``: ``segment``. A segment starts when the
   tutor goes to it and ends when it goes to another one, or when the session ends.
 - ``learner_said``: ``text``.
