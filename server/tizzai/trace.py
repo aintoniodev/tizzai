@@ -95,11 +95,14 @@ class TraceObserver(BaseObserver):
         self._sentence_started: float | None = None
 
     async def on_push_frame(self, data: FramePushed) -> None:
-        if not data.first_push:
-            return
         frame = data.frame
         if isinstance(frame, TTSTextFrame):
-            self._add_words(frame.text, joined=frame.includes_inter_frame_spaces)
+            # The words the learner hears: those the session lets out to the speaker.
+            if getattr(data.source, "lets_speech_out", False):
+                self._add_words(frame.text, joined=frame.includes_inter_frame_spaces)
+            return
+        if not data.first_push:
+            return
         elif isinstance(frame, (TTSStoppedFrame, LLMFullResponseEndFrame)):
             self._end_sentence()
         elif isinstance(frame, TranscriptionFrame):
@@ -109,7 +112,8 @@ class TraceObserver(BaseObserver):
             return
         elif isinstance(frame, InterruptionFrame):
             self._end_sentence()
-            self._trace.record("interruption")
+            cause = "pause" if type(frame).__name__ == "PauseInterruptionFrame" else "learner"
+            self._trace.record("interruption", cause=cause)
         elif isinstance(frame, VADUserStartedSpeakingFrame):
             now = self._trace.now()
             self._trace.record("learner_started_speaking", onset=round(now - frame.start_secs, 6))

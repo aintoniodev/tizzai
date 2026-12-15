@@ -37,6 +37,7 @@ from pipecat.pipeline.pipeline import Pipeline
 from pipecat.pipeline.worker import PipelineWorker
 from pipecat.processors.aggregators.llm_context import LLMContext
 from pipecat.processors.frame_processor import FrameDirection
+from pipecat.processors.frameworks.rtvi import RTVIClientMessageFrame
 from pipecat.services.llm_service import FunctionCallFromLLM, LLMService
 from pipecat.services.settings import LLMSettings
 from pipecat.transports.base_output import BaseOutputTransport
@@ -100,6 +101,16 @@ def go_to(segment_id: str) -> Call:
     return Call(tutor.GO_TO_SEGMENT, {"segment_id": segment_id})
 
 
+def pause_lesson() -> Call:
+    """The tutor pauses the lesson, as the learner asked by voice."""
+    return Call(tutor.PAUSE_LESSON, {})
+
+
+def resume_lesson() -> Call:
+    """The tutor resumes the lesson, as the learner asked by voice."""
+    return Call(tutor.RESUME_LESSON, {})
+
+
 def move_view(shape_id: str) -> Call:
     """The tutor brings a shape into view."""
     return Call(tutor.MOVE_VIEW, {"shape_id": shape_id})
@@ -117,15 +128,27 @@ def interrupt(text: str, *, after: float, seconds: float = 0.4) -> Interrupt:
     return Interrupt(text, after, seconds)
 
 
+@dataclass(frozen=True)
+class Press:
+    button: str
+    after: float
+
+
+def press(button: str, *, after: float) -> Press:
+    """The learner presses a board button (``pause`` or ``resume``) ``after`` seconds on."""
+    return Press(button, after)
+
+
 @dataclass
 class ScriptedLearner:
     """What the learner says, in order.
 
     A plain utterance comes after the tutor's previous reply ends. An
-    :func:`interrupt` comes while the tutor is still speaking.
+    :func:`interrupt` comes while the tutor is still speaking, and so may a
+    :func:`press`.
     """
 
-    says: list[str | Interrupt] = field(default_factory=list)
+    says: list[str | Interrupt | Press] = field(default_factory=list)
 
 
 @dataclass
@@ -196,6 +219,7 @@ class FakeTutor(LLMService):
         self._reply_task: asyncio.Task | None = None
         self._left: list[Say | Call] = []  # the steps of the reply in progress not done yet
         self._cut: list[Say | Call] | None = None  # what an interruption cut, to resume
+        self._cut_by_learner = False
         self._sentence_seconds = 0.05  # for the obedient fake's sentences
         self._started = False
         self._calls = 0
@@ -234,6 +258,7 @@ class FakeTutor(LLMService):
             await asyncio.sleep(self._detect_seconds)
             if self._reply_task:  # still replying: the learner cuts it off
                 await self._cancel_reply()
+                self._cut_by_learner = True
                 await self.broadcast_interruption()
         rest = speech.seconds - (asyncio.get_running_loop().time() - heard)
         await asyncio.sleep(max(rest, 0))
@@ -243,7 +268,7 @@ class FakeTutor(LLMService):
             FrameDirection.UPSTREAM,
         )
         await asyncio.sleep(self._answer_seconds)
-        if self._cut is not None:
+        if self._cut is not None and self._cut_by_learner:
             reply = (self._answers.pop(0) if self._answers else []) + self._resume_or_next()
         else:
             reply = self._next_reply()
@@ -252,6 +277,7 @@ class FakeTutor(LLMService):
     async def _cancel_reply(self) -> None:
         if self._reply_task:
             self._cut = list(self._left)
+            self._cut_by_learner = False
             await self.cancel_task(self._reply_task)
             self._reply_task = None
 
@@ -415,16 +441,35 @@ async def run_headless_session(
     async def drive() -> None:
         await asyncio.wait_for(started.wait(), timeout=turn_timeout)
         await session.start(worker)
+        replies = 1  # replies under way, still to end
+
+        async def reply_ended() -> None:
+            nonlocal replies
+            if replies:
+                await asyncio.wait_for(tutor_service.turns_done.get(), timeout=turn_timeout)
+                replies -= 1
+
         for said in learner.says:
             if isinstance(said, Interrupt):
-                # Into the reply in progress, which the interruption then ends.
+                # Into the reply in progress, which the interruption ends; the answer follows.
                 await asyncio.sleep(said.after)
                 await worker.queue_frame(LearnerSpeech(said.text, said.seconds))
-                await asyncio.wait_for(tutor_service.turns_done.get(), timeout=turn_timeout)
+                await reply_ended()
+                replies += 1
+            elif isinstance(said, Press):
+                await asyncio.sleep(said.after)
+                await worker.queue_frame(RTVIClientMessageFrame(msg_id="test", type=said.button))
+                if said.button == "pause":
+                    await reply_ended()  # the pause ends the reply in progress
+                else:
+                    replies += 1
             else:
-                await asyncio.wait_for(tutor_service.turns_done.get(), timeout=turn_timeout)
+                while replies:
+                    await reply_ended()
                 await worker.queue_frame(LearnerSpeech(said))
-        await asyncio.wait_for(tutor_service.turns_done.get(), timeout=turn_timeout)
+                replies += 1
+        while replies:
+            await reply_ended()
         await worker.queue_frame(EndFrame())
 
     runner = WorkerRunner(handle_sigint=False)

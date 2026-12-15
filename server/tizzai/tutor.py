@@ -23,6 +23,8 @@ CLEAR_SIGNAL = "clear_signal"
 CROSS_OUT = "cross_out_shape"
 CONNECT_SHAPES = "connect_shapes"
 MOVE_VIEW = "move_view"
+PAUSE_LESSON = "pause_lesson"
+RESUME_LESSON = "resume_lesson"
 
 # Every tool that changes the board.
 BOARD_TOOLS = (DRAW_SHAPE, SIGNAL_SHAPE, CLEAR_SIGNAL, CROSS_OUT, CONNECT_SHAPES, MOVE_VIEW)
@@ -71,6 +73,9 @@ Rules:
   sentence you were saying; do not start it over.
 - If the question is outside the lesson, answer it in one or two short sentences,
   say that you go back to the lesson, and go back to it.
+- If the learner asks to pause, call {PAUSE_LESSON}, say a short okay, and say
+  nothing more until they ask to go on. Then call {RESUME_LESSON} and go on from
+  the sentence you were saying.
 - Ask each check question once, as written, then wait for the learner.
 - When the learner misses a check question, give a hint. Never give the answer.
 - Say only what the lesson says. If you do not know something, say "{_DONT_KNOW[lesson.language]}".
@@ -184,8 +189,36 @@ def tools(lesson: Lesson) -> ToolsSchema:
         properties={"shape_id": _shape_id(shape_ids, "The id of a shape on the board.")},
         required=["shape_id"],
     )
+    pause = FunctionSchema(
+        name=PAUSE_LESSON,
+        description=(
+            "Pause the lesson because the learner asked to: the board freezes and you "
+            "stay silent until they ask to go on. It returns at once."
+        ),
+        properties={},
+        required=[],
+    )
+    resume = FunctionSchema(
+        name=RESUME_LESSON,
+        description=(
+            "Resume the paused lesson because the learner asked to go on. It returns at "
+            "once; go on from the sentence you were saying."
+        ),
+        properties={},
+        required=[],
+    )
     return ToolsSchema(
-        standard_tools=[draw, signal, clear, cross_out, connect, move_view, go_to_segment]
+        standard_tools=[
+            draw,
+            signal,
+            clear,
+            cross_out,
+            connect,
+            move_view,
+            go_to_segment,
+            pause,
+            resume,
+        ]
     )
 
 
@@ -265,3 +298,13 @@ def question_note(context: QuestionContext) -> str:
             "saying. Do not start it over and do not move to another segment."
         )
     return "\n".join(lines)
+
+
+PAUSED_NOTE = (
+    "The learner pressed the pause button. Say nothing until the lesson resumes. "
+    f"If they ask to go on, call {RESUME_LESSON}."
+)
+RESUMED_NOTE = (
+    "The learner pressed the resume button. Go on with the lesson from the sentence "
+    "you were saying when it paused."
+)

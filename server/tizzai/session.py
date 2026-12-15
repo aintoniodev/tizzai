@@ -7,6 +7,7 @@ headless in tests (:mod:`tizzai.testing`, a scripted fake speech-to-speech servi
 """
 
 from collections.abc import Sequence
+from dataclasses import dataclass
 from pathlib import Path
 
 from pipecat.audio.vad.vad_analyzer import VADAnalyzer
@@ -15,9 +16,11 @@ from pipecat.frames.frames import (
     FunctionCallFromLLM,
     FunctionCallResultProperties,
     InterruptionFrame,
+    LLMFullResponseEndFrame,
     LLMMessagesAppendFrame,
     LLMRunFrame,
     TTSAudioRawFrame,
+    TTSStoppedFrame,
     TTSTextFrame,
     VADUserStartedSpeakingFrame,
     VADUserStoppedSpeakingFrame,
@@ -30,7 +33,7 @@ from pipecat.processors.aggregators.llm_response_universal import (
     LLMUserAggregatorParams,
 )
 from pipecat.processors.frame_processor import FrameDirection, FrameProcessor
-from pipecat.processors.frameworks.rtvi import RTVIServerMessageFrame
+from pipecat.processors.frameworks.rtvi import RTVIClientMessageFrame, RTVIServerMessageFrame
 from pipecat.services.base_llm_extension import BaseLLMExtension
 from pipecat.services.llm_service import FunctionCallParams, LLMService
 from pipecat.turns.user_turn_strategies import ExternalUserTurnStrategies
@@ -39,6 +42,8 @@ from tizzai import tutor
 from tizzai.board import Board, BoardError
 from tizzai.lesson import Lesson, LessonError, Segment, lesson_id, load_lesson
 from tizzai.trace import Trace, TraceObserver
+
+_PAUSE_TOOLS = (tutor.PAUSE_LESSON, tutor.RESUME_LESSON)
 
 
 class SessionRefused(Exception):
@@ -72,6 +77,8 @@ class Session:
         self.board = Board()
         self.current_segment: Segment | None = None  # none until the tutor enters the first
         self.learner_speaking = False  # as the local voice detection hears it
+        self.paused = False
+        self.muted = False  # the tutor's speech does not reach the learner
         self._worker: PipelineWorker | None = None  # the voice pipeline running now
         self.trace.record("session_started", lesson=lesson.id, model=model)
         self.context = LLMContext()
@@ -107,7 +114,7 @@ class Session:
         voice detection), so the local detection never interrupts.
         """
         s2s.add_extension(BoardRelay(self))
-        for name in (*tutor.BOARD_TOOLS, tutor.GO_TO_SEGMENT):
+        for name in (*tutor.BOARD_TOOLS, tutor.GO_TO_SEGMENT, *_PAUSE_TOOLS):
             s2s.register_function(name, self._tool_result, cancel_on_interruption=False)
         user, assistant = LLMContextAggregatorPair(
             self.context,
@@ -159,6 +166,16 @@ class Session:
                 error = f"no segment {segment_id!r} in this lesson"
                 self._results[call.tool_call_id] = {"ok": False, "error": error}
             return ops
+        if call.function_name in _PAUSE_TOOLS:
+            self._results[call.tool_call_id] = {"ok": True}
+            if call.function_name == tutor.PAUSE_LESSON:
+                return ops + self.pause("voice")
+            return ops + self.resume("voice")
+        if self.paused:
+            error = f"the lesson is paused; call {tutor.RESUME_LESSON} first"
+            self._results[call.tool_call_id] = {"ok": False, "error": error}
+            self.trace.record("tool_refused", name=call.function_name, error=error)
+            return ops
         try:
             op = self._board_op(call.function_name, arguments)
         except BoardError as error:
@@ -169,6 +186,27 @@ class Session:
         if op is not None:
             ops.append(self._traced(op))
         return ops
+
+    def pause(self, by: str) -> list[dict]:
+        """Pause the lesson (``by`` voice or button): the board freezes, the tutor goes quiet.
+
+        Paused by the button, the tutor is silenced at once. Paused by voice, the
+        tutor's okay is heard, and it is silenced once that reply ends.
+        """
+        if self.paused:
+            return []
+        self.paused = True
+        self.muted = by == "button"
+        self.trace.record("paused", by=by)
+        return [self._traced(self.board.freeze("pause"))]
+
+    def resume(self, by: str) -> list[dict]:
+        if not self.paused:
+            return []
+        self.paused = False
+        self.muted = False
+        self.trace.record("resumed", by=by)
+        return [self._traced(self.board.unfreeze())] if self.board.frozen else []
 
     def learner_interrupted(self) -> list[dict]:
         """The tutor's reply was cut because the learner spoke: the board freezes."""
@@ -262,13 +300,26 @@ class BoardRelay(BaseLLMExtension):
         return function_calls
 
 
+# The buttons a device sends as RTVI client messages.
+PAUSE = "pause"
+RESUME = "resume"
+
+
+@dataclass
+class PauseInterruptionFrame(InterruptionFrame):
+    """The pause button cuts the tutor off: an interruption the learner did not speak."""
+
+
 class SpeechGate(FrameProcessor):
     """Stands between the speech-to-speech service and the voice device's speaker.
 
     It watches the tutor's speech on its way out: when the service cuts the
     tutor off because the learner spoke, the board freezes; when the tutor
-    starts answering, once the learner has finished, it unfreezes.
+    starts answering, once the learner has finished, it unfreezes. It takes the
+    board's pause and resume buttons, and keeps the tutor silent while paused.
     """
+
+    lets_speech_out = True  # the trace takes the tutor's words from here
 
     def __init__(self, session: Session) -> None:
         super().__init__()
@@ -280,20 +331,43 @@ class SpeechGate(FrameProcessor):
             await self.push_frame(frame, direction)
             return
         session = self._session
-        if isinstance(frame, InterruptionFrame):
+        if isinstance(frame, PauseInterruptionFrame):
+            pass
+        elif isinstance(frame, InterruptionFrame):
             await self.push_frame(frame, direction)  # the voice stops first
+            if session.paused:
+                return
             await self._send(session.learner_interrupted())
             context = session.question_context()
             session.trace.record("question_context", **context.trace_fields())
             await session.tell_tutor(tutor.question_note(context))
             return
-        if isinstance(frame, VADUserStartedSpeakingFrame):
+        elif isinstance(frame, RTVIClientMessageFrame):
+            await self._button(frame.type)
+        elif isinstance(frame, VADUserStartedSpeakingFrame):
             session.learner_speaking = True
         elif isinstance(frame, VADUserStoppedSpeakingFrame):
             session.learner_speaking = False
         elif isinstance(frame, (TTSTextFrame, TTSAudioRawFrame)):
+            if session.muted:
+                return
             await self._send(session.tutor_answers())
+        elif isinstance(frame, (TTSStoppedFrame, LLMFullResponseEndFrame)):
+            # A pause by voice silences the tutor once its okay is said.
+            session.muted = session.paused
         await self.push_frame(frame, direction)
+
+    async def _button(self, button: str) -> None:
+        session = self._session
+        if button == PAUSE:
+            if ops := session.pause("button"):
+                await self.broadcast_frame(PauseInterruptionFrame)
+                await self._send(ops)
+                await session.tell_tutor(tutor.PAUSED_NOTE)
+        elif button == RESUME:
+            if ops := session.resume("button"):
+                await self._send(ops)
+                await session.tell_tutor(tutor.RESUMED_NOTE, run=True)
 
     async def _send(self, ops: list[dict]) -> None:
         for op in ops:
