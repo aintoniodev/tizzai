@@ -8,11 +8,8 @@ const lessons = [
   { id: "roto", title: "Una lección rota", private: true, problems: ["segment 'a' has no hints"] },
 ];
 
-test.beforeEach(async ({ page }) => {
-  await page.route("/api/lessons", (route) => route.fulfill({ json: lessons }));
-});
-
 test("the board lists the lessons, marking private and broken ones", async ({ page }) => {
+  await page.route("/api/lessons", (route) => route.fulfill({ json: lessons }));
   await page.goto("/");
 
   const picker = page.getByRole("combobox", { name: "Lección" });
@@ -25,22 +22,42 @@ test("the board lists the lessons, marking private and broken ones", async ({ pa
   await expect(picker.getByRole("option", { name: /rota/ })).toBeDisabled();
 });
 
-test("starting the session asks the server for the chosen lesson", async ({ page }) => {
-  // The offer is where the chosen lesson travels; answering it is the server's job, not this test's.
-  const offer = page.waitForRequest((request) => request.url().endsWith("/api/offer"));
-  await page.route("/api/offer", (route) => route.abort());
-  await page.goto("/");
-
-  await page.getByRole("combobox", { name: "Lección" }).selectOption("juez-con-datos-reales");
-  await page.getByRole("button", { name: "Empezar la lección" }).click();
-
-  expect((await offer).postDataJSON().requestData).toEqual({ lesson: "juez-con-datos-reales" });
-});
-
 test("the board says so when the server cannot list the lessons", async ({ page }) => {
   await page.route("/api/lessons", (route) => route.fulfill({ status: 500, body: "boom" }));
   await page.goto("/");
 
   await expect(page.getByTestId("status")).toContainText("no puedo listar las lecciones");
   await expect(page.getByRole("button", { name: "Empezar la lección" })).toBeDisabled();
+});
+
+test("starting the session gives the chosen lesson", async ({ page, request }) => {
+  // Through the session server (tizzai.fake_server): its lessons are tests/fake/lessons.
+  expect((await request.post("/api/test/reset")).ok()).toBe(true);
+  await page.goto("/");
+  const picker = page.getByRole("combobox", { name: "Lección" });
+  await expect(picker.getByRole("option")).toHaveText(["Tres formas", "Una forma sola"]);
+
+  await picker.selectOption("una-forma");
+  await page.getByRole("button", { name: "Empezar la lección" }).click();
+
+  // The fake tutor draws the lesson's shape: only Una forma sola has a shape x.
+  await expect
+    .poll(() => page.evaluate(() => window.__tizzai!.api.getSceneElements().map((e) => e.id)), { timeout: 10_000 })
+    .toEqual(["x", expect.any(String)]);
+  await expect(picker).toBeDisabled();
+});
+
+test("the board says why the server refuses the chosen lesson", async ({ page, request }) => {
+  expect((await request.post("/api/test/reset")).ok()).toBe(true);
+  // A lesson that broke after the board listed it (server/tests/test_session_host.py).
+  await page.route("/api/session", (route) =>
+    route.fulfill({ status: 422, json: { problems: ["segment 'a' has no hints"] } }),
+  );
+  await page.goto("/");
+  await page.getByRole("combobox", { name: "Lección" }).selectOption("una-forma");
+
+  await page.getByRole("button", { name: "Empezar la lección" }).click();
+
+  await expect(page.getByTestId("status")).toHaveText("error: segment 'a' has no hints");
+  await expect(page.getByTestId("voice")).toHaveText("Nadie tiene la voz");
 });

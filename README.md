@@ -2,7 +2,7 @@
 
 A voice tutor that explains a topic by drawing on a hand-drawn whiteboard while it talks, and stops the moment you speak. Spanish first.
 
-**Status:** pre-alpha. A walking skeleton runs: the tutor gives one segment out loud on the laptop and draws its two shapes. The spec and its tickets live in this repo's issues.
+**Status:** pre-alpha. A walking skeleton runs: the tutor gives one segment out loud and draws its two shapes on a board shared by every open device. The spec and its tickets live in this repo's issues.
 
 ## What it will do
 
@@ -47,6 +47,39 @@ You need [uv](https://docs.astral.sh/uv/), Node 22 or later, and a free Gemini A
 
 4. Open http://localhost:5173 on the laptop, pick a lesson, press **Empezar la lección** and allow the microphone. The tutor opens with the lesson's narrative thread, then gives each segment out loud, drawing each shape just before it names it and closing with a check question.
 
+Every device that opens the board sees the same board. The device that pressed **Empezar la lección** starts the chosen lesson and is the voice device: it carries the microphone and the speaker. Any other device can take the voice with **Usar este dispositivo para la voz**; the first one lets go of its microphone and the tutor goes on from the new one. A device that drops and reconnects gets the whole board back.
+
+### On the iPad and other devices: HTTPS over Tailscale
+
+Browsers allow the microphone only in a secure context: `localhost`, or HTTPS. Other devices reach the laptop over [Tailscale](https://tailscale.com), which gives the board an HTTPS address on your private network (your tailnet). Nothing is exposed to the internet.
+
+1. Install Tailscale on the laptop and on the iPad, and sign in to the same tailnet on both.
+2. In the Tailscale admin console, on the **DNS** page, turn on **MagicDNS** and **HTTPS Certificates**.
+3. Start the server and the board on the laptop (steps 2 and 3 above).
+4. Publish the board on the tailnet, over HTTPS:
+
+   ```sh
+   tailscale serve --bg 5173
+   tailscale serve status   # shows the address, https://<machine>.<tailnet>.ts.net
+   ```
+
+   Vite passes `/api` (the board connection and the voice offer) on to the session server, so this one address is all a device needs. The first request may take a few seconds while Tailscale gets the certificate.
+5. Open that address on the iPad in Safari, and on the laptop if you like.
+6. To stop publishing: `tailscale serve --https=443 off` (or `tailscale serve reset`).
+
+The voice itself (WebRTC audio) does not go through `tailscale serve`: it travels straight between the device and the laptop over the tailnet, by UDP. If the iPad shows the board but never hears the tutor, check that the laptop's firewall lets UDP in on the Tailscale interface.
+
+#### Manual check: the iPad as the voice device
+
+The tests cover the board on two devices and the switch of voice device, in headless Chromium. Safari's microphone on a real iPad needs a person:
+
+1. With the board published as above, open its `https://…ts.net` address on the laptop and on the iPad.
+2. On the iPad, pick a lesson, press **Empezar la lección** and allow the microphone. The iPad shows **Tienes la voz**; the laptop shows **La voz está en otro dispositivo**.
+3. The tutor speaks from the iPad and draws on both boards. Interrupt it by speaking to the iPad: it goes quiet and answers.
+4. On the laptop, press **Usar este dispositivo para la voz**. The laptop now shows **Tienes la voz**, the iPad's microphone indicator goes off, and the tutor goes on from the laptop without starting over.
+5. Press **Usar este dispositivo para la voz** on the iPad to move the voice back.
+6. Turn the iPad's Wi-Fi off for a few seconds while the tutor draws, then on: the iPad's board catches up with the laptop's.
+
 The model is Gemini 4 Live (`models/gemini-4-live`). To use Gemini 3.8 Live instead, set `TIZZAI_MODEL=models/gemini-3.8-live` in `.env`. Only these two free-tier Live models are accepted.
 
 ## Lessons
@@ -77,10 +110,11 @@ Every session writes its trace, one JSON event per line, to `sessions/`, which g
 
 ```sh
 uv run pytest            # whole sessions, headless, against a scripted fake voice model; no network
-cd web && npx playwright test   # the board draws board operations stroke by stroke (headless Chromium)
+cd web && npx playwright test   # the board on a laptop and an iPad-sized device (headless Chromium),
+                                # against the session server with a scripted fake tutor
 ```
 
-The board tests start Vite on port 5173, or reuse one already running there. Set `TIZZAI_WEB_PORT` to run them on another port.
+The board tests start their own session server (port 7869) and Vite (port 5199). Set `TIZZAI_FAKE_SERVER_PORT` and `TIZZAI_WEB_PORT` to run several checkouts side by side.
 
 `tizzai.checks` holds the trace checks. `unsignalled_sentences(read_trace(path))` lists sentences that talk about a shape already on the board but start without a signal on it.
 

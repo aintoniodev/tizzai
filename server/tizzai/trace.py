@@ -18,6 +18,8 @@ started on the server's monotonic clock, and ``type``. Event types so far:
   tutor goes to it and ends when it goes to another one, or when the session ends.
 - ``learner_said``: ``text``.
 - ``interruption``.
+- ``voice_device``: ``device``, the device that now carries the microphone and
+  speaker (``None`` when no device does).
 - ``session_ended``.
 
 The trace never leaves the machine; sessions are written under ``sessions/``,

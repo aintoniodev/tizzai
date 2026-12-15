@@ -1,0 +1,19 @@
+# A second lesson for the board tests, so choosing a lesson shows on the board.
+title: Una forma sola
+language: es
+thread: Una forma sola en la pizarra.
+segments:
+  - id: una-forma
+    idea: Una forma en la pizarra.
+    shapes:
+      - id: x
+        kind: ellipse
+        label: X
+        x: 240
+        y: 160
+    script:
+      - say: Esta es X.
+        names: x
+    check_question: ¿Qué forma hay en la pizarra?
+    hints:
+      - Mira la elipse.
