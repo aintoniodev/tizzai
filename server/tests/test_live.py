@@ -24,9 +24,13 @@ pytestmark = pytest.mark.live
 
 def segment_given(trace, shapes) -> bool:
     """Every shape is drawn and named by a sentence the tutor said."""
-    drawn = {e["op"]["shape"]["id"] for e in trace if e["type"] == "board_op"}
+    drawn = {e["op"]["shape"]["id"] for e in trace if _adds_shape(e)}
     said = " ".join(e["text"].lower() for e in trace if e["type"] == "tutor_sentence")
     return all(s.id in drawn and s.label.lower() in said for s in shapes)
+
+
+def _adds_shape(event) -> bool:
+    return event["type"] == "board_op" and event["op"]["op"] == "add-shape"
 
 
 async def test_a_short_real_session_draws_both_shapes_as_the_tutor_names_them():
@@ -66,8 +70,9 @@ async def test_a_short_real_session_draws_both_shapes_as_the_tutor_names_them():
 
     sentences = [e for e in trace if e["type"] == "tutor_sentence"]
     assert segment_given(trace, shapes), "the tutor did not draw and name every shape"
-    drawn = {e["op"]["shape"]["id"]: e["t"] for e in trace if e["type"] == "board_op"}
-    assert [op["shape"]["id"] for op in device.board_ops()] == list(drawn)
+    drawn = {e["op"]["shape"]["id"]: e["t"] for e in trace if _adds_shape(e)}
+    added = [op["shape"]["id"] for op in device.board_ops() if op["op"] == "add-shape"]
+    assert added == list(drawn)
 
     late = []
     for shape in shapes:
