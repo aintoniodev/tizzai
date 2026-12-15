@@ -31,3 +31,5 @@ segments:
     check_question: ¿Cuántas formas hay en la pizarra?
     hints:
       - Cuéntalas de izquierda a derecha.
+sources:
+  - title: Prueba del tablero de Tizzai
