@@ -1,0 +1,27 @@
+{
+  "name": "tizzai-board",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview",
+    "test": "playwright test"
+  },
+  "dependencies": {
+    "@excalidraw/excalidraw": "0.18.1",
+    "@pipecat-ai/client-js": "1.19.0",
+    "@pipecat-ai/small-webrtc-transport": "1.12.0",
+    "react": "19.3.1",
+    "react-dom": "19.3.1"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.66.0",
+    "@types/react": "^19",
+    "@types/react-dom": "^19",
+    "@vitejs/plugin-react": "6.3.1",
+    "typescript": "^5.9",
+    "vite": "8.4.4"
+  }
+}

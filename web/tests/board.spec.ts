@@ -1,0 +1,52 @@
+import { expect, test } from "@playwright/test";
+
+// The board operations the session server sends for the walking-skeleton lesson
+// (server/tests/test_session.py asserts the server side of the same messages).
+const respuesta = {
+  type: "board-op",
+  seq: 1,
+  op: "add-shape",
+  shape: { id: "respuesta", kind: "rectangle", label: "Respuesta", x: 120, y: 160 },
+};
+const juez = {
+  type: "board-op",
+  seq: 2,
+  op: "add-shape",
+  shape: { id: "juez", kind: "ellipse", label: "Juez", x: 460, y: 160 },
+};
+
+async function board(page) {
+  return page.evaluate(() =>
+    window.__tizzai!.api.getSceneElements().map((e: any) => ({ id: e.id, type: e.type, text: e.text })),
+  );
+}
+
+test("each board operation adds the tutor's shape with its label written on it", async ({ page }) => {
+  await page.goto("/");
+  await page.waitForFunction(() => window.__tizzai !== undefined);
+
+  await page.evaluate(([a, b]) => {
+    window.__tizzai!.receive(a);
+    window.__tizzai!.receive(b);
+  }, [respuesta, juez]);
+
+  const elements = await board(page);
+  expect(elements.filter((e) => e.type !== "text").map((e) => [e.id, e.type])).toEqual([
+    ["respuesta", "rectangle"],
+    ["juez", "ellipse"],
+  ]);
+  expect(elements.filter((e) => e.type === "text").map((e) => e.text)).toEqual(["Respuesta", "Juez"]);
+  await page.screenshot({ path: "test-results/board.png" });
+});
+
+test("an operation received twice is applied once", async ({ page }) => {
+  await page.goto("/");
+  await page.waitForFunction(() => window.__tizzai !== undefined);
+
+  await page.evaluate((op) => {
+    window.__tizzai!.receive(op);
+    window.__tizzai!.receive(op);
+  }, respuesta);
+
+  expect((await board(page)).filter((e) => e.type === "rectangle")).toHaveLength(1);
+});
