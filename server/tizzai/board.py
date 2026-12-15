@@ -15,9 +15,16 @@ The other operations, with the fields they carry besides ``type`` and ``seq``:
 - ``connect``: ``arrow`` = ``{id: "<from>-><to>", from, to, label}``; ``label``
   may be null.
 - ``move-view``: ``shape_id``, the shape every device brings into view.
+- ``annotation-added``: ``element``, a learner's mark as an Excalidraw element
+  (freedraw, line, arrow, rectangle, ellipse, diamond or text). The server marks
+  it ``customData.by = "learner"`` and gives it the learner's colour, so it can
+  be told apart from the tutor's shapes. A mark added again under the same id
+  replaces the earlier one (the learner moved or changed it).
+- ``annotation-removed``: ``id``, a learner's mark taken off the board.
 
 Operations that name a shape need it on the board already; the server refuses
-the others (:class:`BoardError`). Later tickets add freeze and annotations.
+the others (:class:`BoardError`), and so it refuses a mark it cannot read or
+whose id is the tutor's. Later tickets add freeze.
 
 A device that connects or reconnects first gets a snapshot, then the live
 operations (see :mod:`tizzai.host`)::
@@ -33,9 +40,12 @@ Operations reach every device over the board WebSocket, and the voice device
 also gets them as RTVI server messages; devices apply each ``seq`` once.
 """
 
+import math
 from collections.abc import Callable
 from dataclasses import asdict
 
+from tizzai.annotation import KINDS as ANNOTATION_KINDS
+from tizzai.annotation import LINEAR
 from tizzai.lesson import Shape
 
 BOARD_OP = "board-op"
@@ -43,6 +53,12 @@ BOARD_SNAPSHOT = "board-snapshot"
 
 
 SIGNAL_MARKS = ("circle", "underline", "pointer")
+
+LEARNER = "learner"
+# The learner's ink: blue, apart from the tutor's dark ink, orange signal and red cross.
+LEARNER_COLOR = "#1971c2"
+_TUTOR_PREFIXES = ("cross:", "signal:")
+_MAX_POINTS = 10_000
 
 
 class BoardError(ValueError):
@@ -57,6 +73,7 @@ class Board:
         self.shapes: dict[str, Shape] = {}
         self.crossed_out: set[str] = set()
         self.arrows: set[str] = set()
+        self.annotations: dict[str, dict] = {}  # the learner's marks on the board, by id
         self._listeners: list[Callable[[dict], None]] = []
 
     @property
@@ -123,6 +140,22 @@ class Board:
         self._require_shape(shape_id)
         return self._append({"op": "move-view", "shape_id": shape_id})
 
+    def annotate(self, element: dict) -> dict:
+        """Put a learner's mark on the board, or replace the mark with the same id."""
+        element = _learner_mark(element, self._tutor_ids())
+        self.annotations[element["id"]] = element
+        return self._append({"op": "annotation-added", "element": element})
+
+    def erase(self, annotation_id: str) -> dict:
+        """Take a learner's mark off the board."""
+        if annotation_id not in self.annotations:
+            raise BoardError(f"there is no learner mark {annotation_id!r} on the board")
+        del self.annotations[annotation_id]
+        return self._append({"op": "annotation-removed", "id": annotation_id})
+
+    def _tutor_ids(self) -> set[str]:
+        return set(self.shapes) | self.arrows
+
     def _require_shape(self, shape_id: str) -> None:
         if shape_id not in self.shapes:
             raise BoardError(f"shape {shape_id!r} is not on the board")
@@ -133,3 +166,41 @@ class Board:
         for listener in self._listeners:
             listener(message)
         return message
+
+
+def _learner_mark(element: object, tutor_ids: set[str]) -> dict:
+    """A device's mark, checked and made the learner's; raises BoardError if it cannot be read."""
+    if not isinstance(element, dict):
+        raise BoardError("a learner mark is an Excalidraw element")
+    mark_id = element.get("id")
+    if not isinstance(mark_id, str) or not mark_id or len(mark_id) > 100:
+        raise BoardError("a learner mark needs an id")
+    if mark_id in tutor_ids or mark_id.startswith(_TUTOR_PREFIXES):
+        raise BoardError(f"{mark_id!r} is the tutor's, not a learner mark")
+    if element.get("type") not in ANNOTATION_KINDS:
+        raise BoardError(f"a learner mark cannot be a {element.get('type')!r}")
+    for key in ("x", "y", "width", "height"):
+        if not _number(element.get(key, 0)):
+            raise BoardError(f"a learner mark's {key} must be a number")
+    if element["type"] in LINEAR:
+        points = element.get("points")
+        if (
+            not isinstance(points, list)
+            or not 0 < len(points) <= _MAX_POINTS
+            or not all(isinstance(p, list) and len(p) == 2 and all(map(_number, p)) for p in points)
+        ):
+            raise BoardError("a learner stroke needs its points")
+    if element["type"] == "text" and not isinstance(element.get("text", ""), str):
+        raise BoardError("a learner text needs its text")
+    # A text the learner typed into a tutor shape stays where it is, unbound.
+    return {
+        **element,
+        "strokeColor": LEARNER_COLOR,
+        "customData": {"by": LEARNER},
+        "isDeleted": False,
+        **({"containerId": None} if element.get("containerId") else {}),
+    }
+
+
+def _number(value: object) -> bool:
+    return isinstance(value, int | float) and not isinstance(value, bool) and math.isfinite(value)

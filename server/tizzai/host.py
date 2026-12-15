@@ -22,6 +22,15 @@ Messages from the server on the board WebSocket, besides board operations and
 snapshots (:mod:`tizzai.board`)::
 
     {"type": "voice-device", "device": "<id>" | null}
+
+Messages from a device: the learner's marks (annotations). Each becomes a board
+operation, so every device gets it, a late one in its snapshot, and the tutor is
+told what it marks (:meth:`tizzai.session.Session.annotate`)::
+
+    {"type": "annotate", "element": <Excalidraw element>}   # a new or changed mark
+    {"type": "erase", "id": "<mark id>"}
+
+A mark the board cannot take, or one sent while no lesson is on, is dropped.
 """
 
 import asyncio
@@ -39,7 +48,7 @@ from pipecat.services.llm_service import LLMService
 from pipecat.transports.base_transport import TransportParams
 from pipecat.workers.runner import WorkerRunner
 
-from tizzai.board import BOARD_SNAPSHOT
+from tizzai.board import BOARD_SNAPSHOT, BoardError
 from tizzai.lesson import LessonError
 from tizzai.session import Session, SessionRefused
 
@@ -126,6 +135,19 @@ class SessionHost:
             self._voice_runner = None
             self._set_voice_device(None)
 
+    async def receive(self, device: str, message: object) -> None:
+        """A message from a device's board link: a learner's mark added, changed or erased."""
+        session = self._session
+        if session is None or not isinstance(message, dict):
+            return
+        try:
+            if message.get("type") == "annotate":
+                await session.annotate(message.get("element"), device=device)  # type: ignore[arg-type]
+            elif message.get("type") == "erase":
+                await session.erase(str(message.get("id")), device=device)
+        except BoardError as error:
+            logger.warning(f"Dropped a mark from {device}: {error}")
+
     async def end_session(self) -> None:
         """End the session; the next device or voice connection starts a new one."""
         runner, self._voice_runner = self._voice_runner, None
@@ -184,9 +206,14 @@ def add_board_routes(app: FastAPI, host: SessionHost) -> None:
 
         sending = asyncio.create_task(send())
         try:
-            # Devices send nothing yet; learner annotations (#8) will arrive here.
             while True:
-                await websocket.receive_text()
+                text = await websocket.receive_text()
+                try:
+                    message = json.loads(text)
+                except json.JSONDecodeError:
+                    logger.warning(f"Dropped a message from {device} that is not JSON")
+                    continue
+                await host.receive(device, message)
         except WebSocketDisconnect:
             pass
         finally:
@@ -240,6 +267,7 @@ def voice_bot(
         try:
             await runner.run()
         finally:
+            session.voice_ended(worker)
             host.release_voice(runner)
 
     return bot

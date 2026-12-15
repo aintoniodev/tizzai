@@ -134,3 +134,69 @@ def test_every_device_gets_each_new_operation_once_in_order_and_a_late_one_the_s
     assert [op["seq"] for op in live["laptop"]] == [1, 2, 3, 4, 5]
     assert live["ipad"] == live["laptop"]
     assert snapshot == {"type": "board-snapshot", "seq": 5, "ops": live["laptop"]}
+
+
+def pencil_mark(mark_id: str = "lapiz-1") -> dict:
+    return {
+        "id": mark_id,
+        "type": "freedraw",
+        "x": 100,
+        "y": 400,
+        "width": 50,
+        "height": 10,
+        "points": [[0, 0], [25, 10], [50, 0]],
+    }
+
+
+def test_a_mark_drawn_on_one_device_reaches_every_device_and_late_ones_in_the_snapshot(tmp_path):
+    client, host = server(tmp_path)
+    client.post("/api/session", json={"lesson": "juez-en-dos-trazos"})
+
+    with (
+        client.websocket_connect("/api/board?device=laptop") as laptop,
+        client.websocket_connect("/api/board?device=ipad") as ipad,
+    ):
+        for device in (laptop, ipad):
+            device.receive_json()  # the empty board
+            device.receive_json()  # who has the voice
+
+        ipad.send_json({"type": "annotate", "element": pencil_mark()})
+        added = [device.receive_json() for device in (laptop, ipad)]
+        ipad.send_json({"type": "annotate", "element": pencil_mark("lapiz-2")})
+        ipad.send_json({"type": "erase", "id": "lapiz-1"})
+        later = [laptop.receive_json(), laptop.receive_json()]
+
+        with client.websocket_connect("/api/board?device=tablet") as late:
+            snapshot = late.receive_json()
+
+    assert added[0] == added[1]
+    assert added[0]["op"] == "annotation-added"
+    assert added[0]["seq"] == 1
+    assert added[0]["element"]["customData"] == {"by": "learner"}
+    assert [m["op"] for m in later] == ["annotation-added", "annotation-removed"]
+    assert later[1]["id"] == "lapiz-1"
+    assert [op["op"] for op in snapshot["ops"]] == [
+        "annotation-added",
+        "annotation-added",
+        "annotation-removed",
+    ]
+    assert set(host.session.board.annotations) == {"lapiz-2"}
+
+
+def test_a_mark_the_board_cannot_take_is_dropped_and_the_board_goes_on(tmp_path):
+    client, host = server(tmp_path)
+    client.post("/api/session", json={"lesson": "juez-en-dos-trazos"})
+    host.session.board.add_shape(host.session.lesson.segments[0].shapes[0])
+
+    with client.websocket_connect("/api/board?device=ipad") as ipad:
+        ipad.receive_json()  # the board
+        ipad.receive_json()  # who has the voice
+        ipad.send_json({"type": "annotate", "element": {**pencil_mark(), "id": "respuesta"}})
+        ipad.send_json({"type": "annotate", "element": {**pencil_mark(), "type": "image"}})
+        ipad.send_text("not json")
+        ipad.send_json({"type": "erase", "id": "nada"})
+        ipad.send_json({"type": "annotate", "element": pencil_mark()})
+
+        assert ipad.receive_json()["seq"] == 2
+
+    assert set(host.session.board.annotations) == {"lapiz-1"}

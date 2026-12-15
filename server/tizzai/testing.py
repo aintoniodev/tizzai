@@ -19,6 +19,7 @@ from pipecat.frames.frames import (
     LLMContextFrame,
     LLMFullResponseEndFrame,
     LLMFullResponseStartFrame,
+    LLMMessagesAppendFrame,
     LLMServiceMetadataFrame,
     OutputTransportMessageFrame,
     OutputTransportMessageUrgentFrame,
@@ -94,9 +95,14 @@ def move_view(shape_id: str) -> Call:
 
 @dataclass
 class ScriptedLearner:
-    """What the learner says, in order; each utterance comes after the tutor's previous reply."""
+    """What the learner does, in order; each step comes after the tutor's previous reply.
+
+    The learner first draws each mark in ``annotates`` (Excalidraw elements, as a
+    device sends them), then says each utterance in ``says``.
+    """
 
     says: list[str] = field(default_factory=list)
+    annotates: list[dict] = field(default_factory=list)
 
 
 @dataclass
@@ -146,6 +152,8 @@ class FakeTutor(LLMService):
         self._started = False
         self._calls = 0
         self.turns_done: asyncio.Queue[None] = asyncio.Queue()
+        # Every message the session appended to the conversation, such as board notes.
+        self.heard: list[str] = []
 
     def service_metadata_frame(self) -> LLMServiceMetadataFrame:
         # Like Gemini Live: a realtime service that detects the learner's turns
@@ -165,6 +173,12 @@ class FakeTutor(LLMService):
                 FrameDirection.UPSTREAM,
             )
             self._start_reply()
+        elif isinstance(frame, LLMMessagesAppendFrame):
+            self.heard += [str(m.get("content", "")) for m in frame.messages]
+            await self.push_frame(frame, direction)
+            if frame.run_llm:
+                # Gemini answers once nobody is talking; the fake answers at once.
+                self._start_reply()
         elif isinstance(frame, InterruptionFrame):
             if self._reply_task:
                 await self.cancel_task(self._reply_task)
@@ -294,6 +308,9 @@ async def run_headless_session(
         await asyncio.wait_for(started.wait(), timeout=turn_timeout)
         await session.start(worker)
         await asyncio.wait_for(tutor_service.turns_done.get(), timeout=turn_timeout)
+        for element in learner.annotates:
+            await session.annotate(element, device="headless")
+            await asyncio.wait_for(tutor_service.turns_done.get(), timeout=turn_timeout)
         for text in learner.says:
             await worker.queue_frame(LearnerSpeech(text))
             await asyncio.wait_for(tutor_service.turns_done.get(), timeout=turn_timeout)
