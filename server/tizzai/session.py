@@ -20,7 +20,7 @@ from pipecat.services.base_llm_extension import BaseLLMExtension
 from pipecat.services.llm_service import FunctionCallParams, LLMService
 
 from tizzai import tutor
-from tizzai.board import Board
+from tizzai.board import Board, BoardError
 from tizzai.lesson import Lesson
 from tizzai.trace import Trace, TraceObserver
 
@@ -32,6 +32,8 @@ class Session:
         self.trace = Trace.create(trace_dir, lesson.id)
         self.trace.record("session_started", lesson=lesson.id, model=model)
         self.context = LLMContext()
+        # What each tool call did, by tool call id, until its handler tells the tutor.
+        self._results: dict[str, dict] = {}
 
     @property
     def trace_path(self) -> Path:
@@ -55,7 +57,8 @@ class Session:
     ) -> Pipeline:
         """The session pipeline around a speech-to-speech service."""
         s2s.add_extension(BoardRelay(self))
-        s2s.register_function(tutor.DRAW_SHAPE, self._draw_shape, cancel_on_interruption=False)
+        for name in tutor.BOARD_TOOLS:
+            s2s.register_function(name, self._board_tool, cancel_on_interruption=False)
         user, assistant = LLMContextAggregatorPair(self.context)
         processors = [transport_in, user, s2s, transport_out, assistant]
         return Pipeline([p for p in processors if p is not None])
@@ -75,23 +78,46 @@ class Session:
         """Apply a tutor tool call to the board; return the board operation, if any."""
         arguments = dict(call.arguments)
         self.trace.record("tool_call", name=call.function_name, arguments=arguments)
-        if call.function_name != tutor.DRAW_SHAPE:
+        try:
+            op = self._board_op(call.function_name, arguments)
+        except BoardError as error:
+            self._results[call.tool_call_id] = {"ok": False, "error": str(error)}
+            self.trace.record("tool_refused", name=call.function_name, error=str(error))
             return None
-        shape = self.lesson.shape(str(arguments.get("shape_id")))
-        if shape is None:
-            return None
-        op = self.board.add_shape(shape)
-        self.trace.record("board_op", op=op)
+        self._results[call.tool_call_id] = {"ok": True}
+        if op is not None:
+            self.trace.record("board_op", op=op)
         return op
 
-    async def _draw_shape(self, params: FunctionCallParams) -> None:
-        # BoardRelay has already drawn the shape when the call arrived; this
-        # handler only tells the tutor how it went.
-        shape_id = params.arguments.get("shape_id")
-        if self.lesson.shape(str(shape_id)) is None:
-            result = {"ok": False, "error": f"no shape {shape_id!r} in this lesson"}
-        else:
-            result = {"ok": True}
+    def _board_op(self, name: str, arguments: dict) -> dict | None:
+        board = self.board
+        if name == tutor.DRAW_SHAPE:
+            shape_id = str(arguments.get("shape_id"))
+            shape = self.lesson.shape(shape_id)
+            if shape is None:
+                raise BoardError(f"no shape {shape_id!r} in this lesson")
+            return board.add_shape(shape)
+        if name == tutor.SIGNAL_SHAPE:
+            return board.signal(str(arguments.get("shape_id")), str(arguments.get("mark", "circle")))
+        if name == tutor.CLEAR_SIGNAL:
+            return board.clear_signal()
+        if name == tutor.CROSS_OUT:
+            return board.cross_out(str(arguments.get("shape_id")))
+        if name == tutor.CONNECT_SHAPES:
+            label = arguments.get("label")
+            return board.connect(
+                str(arguments.get("from_shape_id")),
+                str(arguments.get("to_shape_id")),
+                str(label) if label else None,
+            )
+        if name == tutor.MOVE_VIEW:
+            return board.move_view(str(arguments.get("shape_id")))
+        return None
+
+    async def _board_tool(self, params: FunctionCallParams) -> None:
+        # BoardRelay has already applied the call when it arrived; this handler
+        # only tells the tutor how it went.
+        result = self._results.pop(params.tool_call_id, {"ok": False, "error": "unknown call"})
         # WHEN_IDLE (run_llm=True): Gemini goes on speaking once the result is in.
         # SILENT (run_llm=False) left both 3.8 Live and 4 Live quiet after the
         # first draw call in the live test.

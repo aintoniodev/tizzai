@@ -63,6 +63,34 @@ def draw(shape_id: str) -> Call:
     return Call(tutor.DRAW_SHAPE, {"shape_id": shape_id})
 
 
+def signal(shape_id: str, mark: str = "circle") -> Call:
+    """The tutor puts a signal on a shape."""
+    return Call(tutor.SIGNAL_SHAPE, {"shape_id": shape_id, "mark": mark})
+
+
+def clear_signal() -> Call:
+    """The tutor takes the signal off the board."""
+    return Call(tutor.CLEAR_SIGNAL, {})
+
+
+def cross_out(shape_id: str) -> Call:
+    """The tutor crosses out a shape."""
+    return Call(tutor.CROSS_OUT, {"shape_id": shape_id})
+
+
+def connect(from_id: str, to_id: str, label: str | None = None) -> Call:
+    """The tutor draws an arrow between two shapes."""
+    arguments = {"from_shape_id": from_id, "to_shape_id": to_id}
+    if label:
+        arguments["label"] = label
+    return Call(tutor.CONNECT_SHAPES, arguments)
+
+
+def move_view(shape_id: str) -> Call:
+    """The tutor brings a shape into view."""
+    return Call(tutor.MOVE_VIEW, {"shape_id": shape_id})
+
+
 @dataclass
 class ScriptedLearner:
     """What the learner says, in order; each utterance comes after the tutor's previous reply."""
