@@ -8,11 +8,13 @@ that names the shape, when the steps are spelled out this way.
 The tools are non-blocking: the tutor keeps talking while the server acts on them.
 """
 
+from dataclasses import dataclass
+
 from pipecat.adapters.llm.schemas.function_schema import FunctionSchema
 from pipecat.adapters.llm.schemas.tools_schema import ToolsSchema
 
 from tizzai.board import SIGNAL_MARKS
-from tizzai.lesson import Lesson
+from tizzai.lesson import Lesson, Segment, Shape
 
 DRAW_SHAPE = "draw_shape"
 GO_TO_SEGMENT = "go_to_segment"
@@ -63,6 +65,12 @@ Rules:
   When an idea is rejected, call {CROSS_OUT} on its shape just before saying so.
   To go back to a shape out of view, call {MOVE_VIEW}.
 - Call {GO_TO_SEGMENT} as each segment begins.
+- The learner can interrupt you at any moment by speaking. Stop, and answer their
+  question briefly, drawing over the part of the board it is about: signal that
+  shape, or connect or draw next to it. Then go on with the segment from the
+  sentence you were saying; do not start it over.
+- If the question is outside the lesson, answer it in one or two short sentences,
+  say that you go back to the lesson, and go back to it.
 - Ask each check question once, as written, then wait for the learner.
 - When the learner misses a check question, give a hint. Never give the answer.
 - Say only what the lesson says. If you do not know something, say "{_DONT_KNOW[lesson.language]}".
@@ -204,3 +212,56 @@ class _Steps:
 
     def __str__(self) -> str:
         return "\n".join(self._lines)
+
+
+@dataclass(frozen=True)
+class QuestionContext:
+    """What the learner's question is about, as the session stands when they interrupt.
+
+    It reaches the tutor with the question, so the answer can draw over that part
+    of the board. Add a field here, to :meth:`trace_fields` and to
+    :func:`question_note` to give the tutor more (such as the learner's latest
+    annotation).
+    """
+
+    segment: Segment | None
+    signal_on: Shape | None  # the shape under the signal
+    last_drawn: Shape | None  # the shape drawn last, for when nothing is signalled
+
+    def trace_fields(self) -> dict:
+        return {
+            "segment": self.segment.id if self.segment else None,
+            "signal_on": self.signal_on.id if self.signal_on else None,
+            "last_drawn": self.last_drawn.id if self.last_drawn else None,
+        }
+
+
+def question_note(context: QuestionContext) -> str:
+    """What the session tells the tutor when the learner interrupts it."""
+    lines = ["The learner has just interrupted you to ask something."]
+    if context.segment:
+        lines.append(
+            f'You are in segment "{context.segment.id}". Its one idea: {context.segment.idea}'
+        )
+    if context.signal_on:
+        shape = context.signal_on
+        lines.append(
+            f'The signal is on shape "{shape.id}", labelled "{shape.label}": the question is '
+            "most likely about it. Answer by drawing over it."
+        )
+    elif context.last_drawn:
+        shape = context.last_drawn
+        lines.append(
+            f'Nothing is signalled. The shape you drew last is "{shape.id}", labelled '
+            f'"{shape.label}".'
+        )
+    lines.append(
+        "Answer briefly. If the question is outside the lesson, answer it in one or two "
+        "short sentences and say you go back to the lesson."
+    )
+    if context.segment:
+        lines.append(
+            f'Then go on with segment "{context.segment.id}" from the sentence you were '
+            "saying. Do not start it over and do not move to another segment."
+        )
+    return "\n".join(lines)

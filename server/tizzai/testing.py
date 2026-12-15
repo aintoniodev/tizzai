@@ -95,6 +95,11 @@ def connect(from_id: str, to_id: str, label: str | None = None) -> Call:
     return Call(tutor.CONNECT_SHAPES, arguments)
 
 
+def go_to(segment_id: str) -> Call:
+    """The tutor marks that a segment begins."""
+    return Call(tutor.GO_TO_SEGMENT, {"segment_id": segment_id})
+
+
 def move_view(shape_id: str) -> Call:
     """The tutor brings a shape into view."""
     return Call(tutor.MOVE_VIEW, {"shape_id": shape_id})

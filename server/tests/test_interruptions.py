@@ -9,7 +9,16 @@ from pathlib import Path
 
 from tizzai.checks import interruptions
 from tizzai.lesson import load_lesson
-from tizzai.testing import FakeTutor, ScriptedLearner, draw, interrupt, run_headless_session, say
+from tizzai.testing import (
+    FakeTutor,
+    ScriptedLearner,
+    draw,
+    go_to,
+    interrupt,
+    run_headless_session,
+    say,
+    signal,
+)
 from tizzai.trace import read_trace
 
 JUEZ = Path(__file__).parents[2] / "lessons" / "juez-en-dos-trazos.yaml"
@@ -70,3 +79,82 @@ async def test_after_the_answer_the_session_resumes_at_the_same_segment(tmp_path
     ]
     assert after[-1] == "Con tus palabras, ¿qué hace el juez con la respuesta del modelo?"
     assert [e["segment"] for e in trace if e["type"] == "segment_started"] == ["respuesta-y-juez"]
+
+
+def ops_of(trace):
+    return [e for e in trace if e["type"] == "board_op"]
+
+
+async def test_an_interruption_freezes_the_board_until_the_answer_starts(tmp_path):
+    tutor = FakeTutor(
+        replies=[[draw("respuesta"), say("Empezamos por la respuesta que da el modelo.", 1.0)]],
+        answers=[[signal("respuesta"), say("Es lo que contesta el modelo.", 0.3)]],
+    )
+
+    session, trace = await run(tmp_path, tutor, interrupt("¿Qué respuesta?", after=0.4))
+
+    [found] = interruptions(trace)
+    assert [op["op"] for op in session.device.board_ops()] == [
+        "add-shape",
+        "freeze",
+        "unfreeze",
+        "signal",
+    ]
+    freeze, unfreeze = ops_of(trace)[1:3]
+    assert freeze["op"]["reason"] == "interruption"
+    assert 0 <= freeze["t"] - found.at <= 0.05
+    assert unfreeze["t"] >= found.learner_stopped
+
+
+async def test_the_question_reaches_the_tutor_with_the_segment_and_the_shape_under_the_signal(
+    tmp_path,
+):
+    tutor = FakeTutor(
+        replies=[
+            [
+                go_to("respuesta-y-juez"),
+                draw("respuesta"),
+                draw("juez"),
+                signal("respuesta"),
+                say("La respuesta es lo que el juez va a leer.", 1.0),
+            ]
+        ],
+        answers=[[say("Es lo que contesta el modelo.", 0.3)]],
+    )
+
+    _, trace = await run(tmp_path, tutor, interrupt("¿Qué respuesta?", after=0.4))
+
+    [context] = [e for e in trace if e["type"] == "question_context"]
+    assert context["segment"] == "respuesta-y-juez"
+    assert context["signal_on"] == "respuesta"
+    [note] = tutor.notes
+    assert '"respuesta-y-juez"' in note
+    assert "Un juez LLM evalúa la respuesta de otro modelo." in note
+    assert '"respuesta"' in note and '"Respuesta"' in note
+    [found] = interruptions(trace)
+    assert found.at <= context["t"] < found.learner_stopped
+
+
+async def test_a_question_outside_the_lesson_gets_a_short_answer_then_the_lesson_goes_on(
+    tmp_path,
+):
+    tutor = FakeTutor.obedient(
+        sentence_seconds=0.3,
+        answers=[[say("Madrid es la capital de España.", 0.2), say("Vuelvo a la lección.", 0.2)]],
+    )
+
+    _, trace = await run(
+        tmp_path, tutor, interrupt("¿Cuál es la capital de España?", after=0.75), "Decide si pasa."
+    )
+
+    # The tutor is told how to answer a question off the lesson, with the question.
+    [note] = tutor.notes
+    assert "outside the lesson, answer it in one or two short sentences" in note
+    [found] = interruptions(trace)
+    after = [e["text"] for e in trace if e["type"] == "tutor_sentence" and e["t"] > found.at]
+    assert after[:3] == [
+        "Madrid es la capital de España.",
+        "Vuelvo a la lección.",
+        "Luego, un juez lee esa respuesta y dice si pasa o no.",
+    ]
+    assert found.resumed_segment == found.segment == "respuesta-y-juez"

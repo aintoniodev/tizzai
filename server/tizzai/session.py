@@ -10,7 +10,18 @@ from collections.abc import Sequence
 from pathlib import Path
 
 from pipecat.audio.vad.vad_analyzer import VADAnalyzer
-from pipecat.frames.frames import FunctionCallFromLLM, FunctionCallResultProperties, LLMRunFrame
+from pipecat.frames.frames import (
+    Frame,
+    FunctionCallFromLLM,
+    FunctionCallResultProperties,
+    InterruptionFrame,
+    LLMMessagesAppendFrame,
+    LLMRunFrame,
+    TTSAudioRawFrame,
+    TTSTextFrame,
+    VADUserStartedSpeakingFrame,
+    VADUserStoppedSpeakingFrame,
+)
 from pipecat.pipeline.pipeline import Pipeline
 from pipecat.pipeline.worker import PipelineWorker
 from pipecat.processors.aggregators.llm_context import LLMContext
@@ -18,7 +29,7 @@ from pipecat.processors.aggregators.llm_response_universal import (
     LLMContextAggregatorPair,
     LLMUserAggregatorParams,
 )
-from pipecat.processors.frame_processor import FrameProcessor
+from pipecat.processors.frame_processor import FrameDirection, FrameProcessor
 from pipecat.processors.frameworks.rtvi import RTVIServerMessageFrame
 from pipecat.services.base_llm_extension import BaseLLMExtension
 from pipecat.services.llm_service import FunctionCallParams, LLMService
@@ -60,6 +71,8 @@ class Session:
         self.lesson = lesson
         self.board = Board()
         self.current_segment: Segment | None = None  # none until the tutor enters the first
+        self.learner_speaking = False  # as the local voice detection hears it
+        self._worker: PipelineWorker | None = None  # the voice pipeline running now
         self.trace.record("session_started", lesson=lesson.id, model=model)
         self.context = LLMContext()
         # What each tool call did, by tool call id, until its handler tells the tutor.
@@ -103,11 +116,12 @@ class Session:
                 user_turn_strategies=ExternalUserTurnStrategies(enable_interruptions=False),
             ),
         )
-        processors = [transport_in, user, s2s, transport_out, assistant]
+        processors = [transport_in, user, s2s, SpeechGate(self), transport_out, assistant]
         return Pipeline([p for p in processors if p is not None])
 
     async def start(self, worker: PipelineWorker) -> None:
         """Start giving the lesson: the device is ready to hear the tutor and show the board."""
+        self._worker = worker
         self.context.add_message(
             {"role": "developer", "content": "The learner is ready. Start the lesson now."}
         )
@@ -132,10 +146,11 @@ class Session:
             self.trace.record("segment_started", segment=segment.id)
         return True
 
-    def apply_tool_call(self, call: FunctionCallFromLLM) -> dict | None:
-        """Apply a tutor tool call to the session; return the board operation, if any."""
+    def apply_tool_call(self, call: FunctionCallFromLLM) -> list[dict]:
+        """Apply a tutor tool call to the session; return the board operations it made."""
         arguments = dict(call.arguments)
         self.trace.record("tool_call", name=call.function_name, arguments=arguments)
+        ops = self.tutor_answers()
         if call.function_name == tutor.GO_TO_SEGMENT:
             segment_id = str(arguments.get("segment_id"))
             if self.go_to_segment(segment_id):
@@ -143,16 +158,49 @@ class Session:
             else:
                 error = f"no segment {segment_id!r} in this lesson"
                 self._results[call.tool_call_id] = {"ok": False, "error": error}
-            return None
+            return ops
         try:
             op = self._board_op(call.function_name, arguments)
         except BoardError as error:
             self._results[call.tool_call_id] = {"ok": False, "error": str(error)}
             self.trace.record("tool_refused", name=call.function_name, error=str(error))
-            return None
+            return ops
         self._results[call.tool_call_id] = {"ok": True}
         if op is not None:
-            self.trace.record("board_op", op=op)
+            ops.append(self._traced(op))
+        return ops
+
+    def learner_interrupted(self) -> list[dict]:
+        """The tutor's reply was cut because the learner spoke: the board freezes."""
+        if self.board.frozen is not None:
+            return []
+        return [self._traced(self.board.freeze("interruption"))]
+
+    def question_context(self) -> tutor.QuestionContext:
+        """What a question asked now is about: the segment, and the shape under the signal."""
+        signal_on = self.board.signal_on
+        last_drawn = next(reversed(self.board.shapes.values()), None)
+        return tutor.QuestionContext(
+            segment=self.current_segment,
+            signal_on=self.board.shapes.get(signal_on) if signal_on else None,
+            last_drawn=last_drawn,
+        )
+
+    async def tell_tutor(self, note: str, *, run: bool = False) -> None:
+        """Put a note in the tutor's context; with ``run``, the tutor answers it."""
+        if self._worker is None:
+            return
+        message = {"role": "developer", "content": note}
+        await self._worker.queue_frame(LLMMessagesAppendFrame(messages=[message], run_llm=run))
+
+    def tutor_answers(self) -> list[dict]:
+        """The tutor speaks or acts: once the learner has finished, the freeze ends."""
+        if self.board.frozen != "interruption" or self.learner_speaking:
+            return []
+        return [self._traced(self.board.unfreeze())]
+
+    def _traced(self, op: dict) -> dict:
+        self.trace.record("board_op", op=op)
         return op
 
     def _board_op(self, name: str, arguments: dict) -> dict | None:
@@ -209,6 +257,44 @@ class BoardRelay(BaseLLMExtension):
         self, function_calls: Sequence[FunctionCallFromLLM]
     ) -> Sequence[FunctionCallFromLLM]:
         for call in function_calls:
-            if op := self._session.apply_tool_call(call):
+            for op in self._session.apply_tool_call(call):
                 await self.push_frame(RTVIServerMessageFrame(data=op))
         return function_calls
+
+
+class SpeechGate(FrameProcessor):
+    """Stands between the speech-to-speech service and the voice device's speaker.
+
+    It watches the tutor's speech on its way out: when the service cuts the
+    tutor off because the learner spoke, the board freezes; when the tutor
+    starts answering, once the learner has finished, it unfreezes.
+    """
+
+    def __init__(self, session: Session) -> None:
+        super().__init__()
+        self._session = session
+
+    async def process_frame(self, frame: Frame, direction: FrameDirection) -> None:
+        await super().process_frame(frame, direction)
+        if direction != FrameDirection.DOWNSTREAM:
+            await self.push_frame(frame, direction)
+            return
+        session = self._session
+        if isinstance(frame, InterruptionFrame):
+            await self.push_frame(frame, direction)  # the voice stops first
+            await self._send(session.learner_interrupted())
+            context = session.question_context()
+            session.trace.record("question_context", **context.trace_fields())
+            await session.tell_tutor(tutor.question_note(context))
+            return
+        if isinstance(frame, VADUserStartedSpeakingFrame):
+            session.learner_speaking = True
+        elif isinstance(frame, VADUserStoppedSpeakingFrame):
+            session.learner_speaking = False
+        elif isinstance(frame, (TTSTextFrame, TTSAudioRawFrame)):
+            await self._send(session.tutor_answers())
+        await self.push_frame(frame, direction)
+
+    async def _send(self, ops: list[dict]) -> None:
+        for op in ops:
+            await self.push_frame(RTVIServerMessageFrame(data=op))

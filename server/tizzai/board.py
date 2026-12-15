@@ -17,10 +17,13 @@ The other operations, with the fields they carry besides ``type`` and ``seq``:
 - ``connect``: ``arrow`` = ``{id: "<from>-><to>", from, to, label}``; ``label``
   may be null.
 - ``move-view``: ``shape_id``, the shape every device brings into view.
+- ``freeze``: ``reason`` (interruption or pause). The board stops animating: a
+  stroke being drawn ends at once, and nothing moves until ``unfreeze``.
+- ``unfreeze``: the board animates again.
 
 Operations that name a shape need it on the board already; the server refuses
-the others (:class:`BoardError`). Later tickets add freeze, annotations and
-snapshots for devices that reconnect.
+the others (:class:`BoardError`). Later tickets add annotations and snapshots
+for devices that reconnect.
 """
 
 from dataclasses import asdict
@@ -31,6 +34,7 @@ BOARD_OP = "board-op"
 
 
 SIGNAL_MARKS = ("circle", "underline", "pointer")
+FREEZE_REASONS = ("interruption", "pause")
 
 
 class BoardError(ValueError):
@@ -97,6 +101,27 @@ class Board:
         """Bring a shape on the board into view on every device."""
         self._require_shape(shape_id)
         return self._append({"op": "move-view", "shape_id": shape_id})
+
+    @property
+    def frozen(self) -> str | None:
+        """Why the board is frozen (interruption or pause), or None if it is not."""
+        for op in reversed(self.ops):
+            if op["op"] == "freeze":
+                return op["reason"]
+            if op["op"] == "unfreeze":
+                return None
+        return None
+
+    def freeze(self, reason: str) -> dict:
+        """Stop the board animating on every device, until :meth:`unfreeze`."""
+        if reason not in FREEZE_REASONS:
+            raise BoardError(f"no freeze reason {reason!r}")
+        return self._append({"op": "freeze", "reason": reason})
+
+    def unfreeze(self) -> dict:
+        if self.frozen is None:
+            raise BoardError("the board is not frozen")
+        return self._append({"op": "unfreeze"})
 
     def _require_shape(self, shape_id: str) -> None:
         if shape_id not in self.shapes:
