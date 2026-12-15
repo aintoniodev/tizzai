@@ -21,7 +21,7 @@ from pipecat.services.llm_service import FunctionCallParams, LLMService
 
 from tizzai import tutor
 from tizzai.board import Board
-from tizzai.lesson import Lesson
+from tizzai.lesson import Lesson, Segment
 from tizzai.trace import Trace, TraceObserver
 
 
@@ -70,6 +70,51 @@ class Session:
     def end(self) -> None:
         self.trace.record("session_ended")
         self.trace.close()
+
+    # The connection to the speech-to-speech service.
+
+    def connection_closing(self, time_left: float | None) -> None:
+        """The service has said it will close the connection in ``time_left`` seconds."""
+        self.trace.record("connection_closing", time_left=time_left)
+
+    def reconnecting(self, reason: str, resumption_handle: str | None) -> None:
+        """The service is opening a new connection, resuming with ``resumption_handle``.
+
+        The board lives on the server, so it carries on as it is.
+        """
+        self.trace.record("reconnection", reason=reason, resumption_handle=resumption_handle)
+
+    @property
+    def current_segment(self) -> Segment:
+        """The segment the tutor is giving.
+
+        The walking skeleton gives the first segment only; the session state of
+        ticket #4 replaces this.
+        """
+        return self.lesson.segments[0]
+
+    def resume_note(self) -> str:
+        """What the tutor is told when a reconnection cut it off mid-reply."""
+        drawn = {op["shape"]["id"] for op in self.board.ops if op["op"] == "add-shape"}
+        segment = self.current_segment
+        on_board = ", ".join(f'"{s.id}"' for s in segment.shapes if s.id in drawn)
+        to_draw = [
+            f'call {tutor.DRAW_SHAPE} with shape_id "{line.names}" just before you say: '
+            f'"{line.say}"'
+            for line in segment.script
+            if line.names and line.names not in drawn
+        ]
+        note = (
+            "The connection dropped while you were speaking and is back now. Carry on "
+            "with the segment from the sentence where you stopped; do not start it again."
+        )
+        if on_board:
+            note += f" Already on the board, so do not draw them again: {on_board}."
+        if to_draw:
+            note += " Still to draw: " + "; ".join(to_draw) + "."
+        else:
+            note += " If you had already finished the segment, wait for the learner."
+        return note
 
     def apply_tool_call(self, call: FunctionCallFromLLM) -> dict | None:
         """Apply a tutor tool call to the board; return the board operation, if any."""

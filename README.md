@@ -51,6 +51,10 @@ The model is Gemini 4 Live (`models/gemini-4-live`). To use Gemini 3.8 Live inst
 
 Every session writes its trace, one JSON event per line, to `sessions/`, which git does not track.
 
+### Long sessions
+
+Gemini Live closes each connection after about 10 minutes. The server turns on context compression, and when Gemini says a connection will close (GoAway) it reconnects at the end of the tutor's reply with the latest session resumption handle. If a connection drops without warning, it reconnects with the handle at once. The board stays on the server, so it carries on as it was. Each reconnection shows in the trace as `connection_closing` and `reconnection` events.
+
 ## Tests
 
 ```sh
@@ -61,7 +65,7 @@ cd web && npx playwright test   # the board applies board operations (headless C
 The live tier spends free quota and never runs in CI. Run it by hand:
 
 ```sh
-uv run pytest -m live -s   # a short real session on Gemini Live, no screen; prints its trace
+uv run pytest -m live -s   # short real sessions on Gemini Live, no screen (one drops its connection mid-segment); prints the traces
 # with the server running (uv run tizzai):
 cd web && npx playwright test -c playwright.live.config.ts   # real session over WebRTC, fake microphone
 ```

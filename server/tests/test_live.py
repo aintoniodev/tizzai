@@ -10,7 +10,7 @@ It needs GEMINI_API_KEY in .env at the repository root.
 import asyncio
 
 import pytest
-from pipecat.pipeline.worker import PipelineWorker
+from pipecat.pipeline.worker import PipelineWorker, ProcessorUnusablePolicy
 from pipecat.workers.runner import WorkerRunner
 from tizzai.config import load_config
 from tizzai.gemini import gemini_live
@@ -75,3 +75,62 @@ async def test_a_short_real_session_draws_both_shapes_as_the_tutor_names_them():
         if naming and drawn[shape.id] > naming["started_at"]:
             late.append((shape.id, drawn[shape.id], naming))
     assert late == [], f"shapes drawn after the sentence that names them: {late}"
+
+
+async def test_a_real_session_resumes_after_its_connection_drops_mid_segment():
+    """Drops the real socket while the tutor speaks; the session must carry on."""
+    config = load_config()
+    lesson = load_lesson(config.lesson_path)
+    session = Session(lesson, trace_dir=config.trace_dir, model=config.model)
+    service = gemini_live(config, session)
+    worker = PipelineWorker(
+        session.pipeline(service, transport_out=HeadlessDevice()),
+        observers=session.observers(),
+        cancel_on_idle_timeout=False,
+        processor_unusable_policy=ProcessorUnusablePolicy.END,
+    )
+
+    @worker.event_handler("on_pipeline_started")
+    async def started(worker, frame):
+        await session.start(worker)
+
+    runner = WorkerRunner(handle_sigint=False)
+    await runner.add_workers(worker)
+    running = asyncio.create_task(runner.run())
+    dropped = False
+    try:
+        for _ in range(120):  # up to a minute
+            await asyncio.sleep(0.5)
+            trace = read_trace(session.trace_path)
+            drawn = any(e["type"] == "board_op" for e in trace)
+            # Private Pipecat state; pipecat-ai is pinned.
+            if not dropped and drawn and service._session_resumption_handle:
+                await service._session._ws.close(code=1011)
+                dropped = True
+            if dropped and _named_after_reconnection(trace, "juez"):
+                break
+        await asyncio.sleep(1)
+    finally:
+        await runner.cancel()
+        await running
+        session.end()
+
+    trace = read_trace(session.trace_path)
+    print(f"\ntrace: {session.trace_path}")
+    for event in trace:
+        print({**event, "resumption_handle": "..."} if "resumption_handle" in event else event)
+
+    [reconnection] = [e for e in trace if e["type"] == "reconnection"]
+    assert reconnection["reason"] == "connection_lost"
+    assert reconnection["resumption_handle"]
+    assert _named_after_reconnection(trace, "juez"), "the tutor did not carry on the segment"
+
+
+def _named_after_reconnection(trace, word) -> bool:
+    reconnections = [e["t"] for e in trace if e["type"] == "reconnection"]
+    return bool(reconnections) and any(
+        e["type"] == "tutor_sentence"
+        and e["started_at"] > reconnections[0]
+        and word in e["text"].lower()
+        for e in trace
+    )
