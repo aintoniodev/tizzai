@@ -65,7 +65,10 @@ Rules:
 - Call {GO_TO_SEGMENT} as each segment begins.
 - Ask each check question once, as written, then wait for the learner.
 - When the learner misses a check question, give a hint. Never give the answer.
-- Say only what the lesson says. If you do not know something, say "{_DONT_KNOW[lesson.language]}".
+- Teach only the lesson's claims: what its steps below say. Add no fact, number,
+  name or example of your own, even one you believe true. When the learner asks
+  something the lesson's claims do not answer, say "{_DONT_KNOW[lesson.language]}"
+  rather than guess, then go back to the lesson where you left it.
 
 Lesson: {lesson.title}
 Narrative thread: {lesson.thread}
