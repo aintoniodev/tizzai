@@ -1,5 +1,6 @@
 // The board protocol, as the devices receive it (server/tizzai/board.py is the source of truth).
-// Board operations arrive as RTVI server messages, in sequence order.
+// Every device gets a snapshot when it opens the board, then each board operation in
+// sequence order; the voice device also gets the operations as RTVI server messages.
 
 import { convertToExcalidrawElements, FONT_FAMILY } from "@excalidraw/excalidraw";
 import type { ExcalidrawElement } from "@excalidraw/excalidraw/element/types";
@@ -67,12 +68,29 @@ export interface MoveView {
 
 export type BoardOp = AddShape | Signal | ClearSignal | CrossOut | Connect | MoveView;
 
+/** The board so far: its operations in order. Applying them rebuilds the board. */
+export interface BoardSnapshot {
+  type: "board-snapshot";
+  seq: number;
+  ops: BoardOp[];
+}
+
+/** Which device carries the microphone and speaker; null when none does. */
+export interface VoiceDevice {
+  type: "voice-device";
+  device: string | null;
+}
+
 export function isBoardOp(message: unknown): message is BoardOp {
-  return (
-    typeof message === "object" &&
-    message !== null &&
-    (message as { type?: unknown }).type === "board-op"
-  );
+  return typeof message === "object" && message !== null && (message as { type?: unknown }).type === "board-op";
+}
+
+export function isBoardSnapshot(message: unknown): message is BoardSnapshot {
+  return typeof message === "object" && message !== null && (message as { type?: unknown }).type === "board-snapshot";
+}
+
+export function isVoiceDevice(message: unknown): message is VoiceDevice {
+  return typeof message === "object" && message !== null && (message as { type?: unknown }).type === "voice-device";
 }
 
 const SIZE: Record<ShapeKind, { width: number; height: number }> = {
@@ -97,7 +115,100 @@ export function shapeElements(shape: Shape) {
       },
     ],
     { regenerateIds: false },
-  );
+  ).map((element) => ({ ...element, customData: { ...element.customData, by: "tutor" } }));
+}
+
+/** Every element of the board comes from a board operation, except what the learner has not sent yet. */
+export function fromBoard(element: { customData?: Record<string, unknown> }): boolean {
+  return element.customData?.by !== undefined;
+}
+
+/** What a board operation draws: the elements it adds, and the elements on the board it changes. */
+export interface OpStrokes {
+  elements: readonly ExcalidrawElement[];
+  changed: readonly ExcalidrawElement[];
+}
+
+const NOTHING: OpStrokes = { elements: [], changed: [] };
+
+/**
+ * What a board operation draws on the board, given the elements already on it
+ * (by id). New operation kinds go here. Signals and view moves draw nothing on
+ * the board: a signal lives on the stroke layer (see `lastSignal`).
+ */
+export function opElements(op: BoardOp, onBoard: (id: string) => ExcalidrawElement | undefined): OpStrokes {
+  switch (op.op) {
+    case "add-shape":
+      return { elements: shapeElements(op.shape), changed: [] };
+    case "connect": {
+      const from = onBoard(op.arrow.from);
+      const to = onBoard(op.arrow.to);
+      if (!from || !to) return NOTHING;
+      const { elements, shapes } = arrowElements(op.arrow, from, to);
+      return { elements: byTutor(elements), changed: shapes };
+    }
+    case "cross-out": {
+      const shape = onBoard(op.shape_id);
+      if (!shape) return NOTHING;
+      return { elements: byTutor(crossOutElements(op.shape_id, shape)), changed: [] };
+    }
+    default:
+      return NOTHING;
+  }
+}
+
+/** The signal on the board after these operations: the last one, unless it was cleared. */
+export function lastSignal(ops: readonly BoardOp[]): Signal | null {
+  for (let i = ops.length - 1; i >= 0; i--) {
+    const op = ops[i];
+    if (op.op === "signal") return op;
+    if (op.op === "clear-signal") return null;
+  }
+  return null;
+}
+
+// Labels that convert generates for a tutor element may not carry its customData.
+function byTutor(elements: readonly ExcalidrawElement[]): ExcalidrawElement[] {
+  return elements.map((e) => ({ ...e, customData: { ...e.customData, ...TUTOR } }));
+}
+
+/**
+ * Applies board operations in sequence order, each once, whatever channel brings them.
+ * An operation that arrives early waits for the ones before it.
+ */
+export class BoardSequence {
+  seq = 0;
+  private early = new Map<number, BoardOp>();
+
+  /** Resets to a snapshot; returns the operations to apply from the empty board. */
+  reset(snapshot: BoardSnapshot): BoardOp[] {
+    this.seq = 0;
+    for (const s of [...this.early.keys()]) if (s <= snapshot.seq) this.early.delete(s);
+    const ready: BoardOp[] = [];
+    for (const op of snapshot.ops) {
+      if (op.seq !== this.seq + 1) continue;
+      this.seq = op.seq;
+      ready.push(op);
+    }
+    return [...ready, ...this.drain()];
+  }
+
+  /** Takes one operation in; returns the operations now ready to apply, in order. */
+  receive(op: BoardOp): BoardOp[] {
+    if (op.seq <= this.seq) return []; // already applied
+    this.early.set(op.seq, op);
+    return this.drain();
+  }
+
+  private drain(): BoardOp[] {
+    const ready: BoardOp[] = [];
+    for (let next = this.early.get(this.seq + 1); next; next = this.early.get(this.seq + 1)) {
+      this.early.delete(next.seq);
+      this.seq = next.seq;
+      ready.push(next);
+    }
+    return ready;
+  }
 }
 
 // The board's look: dark ink on white, hand-drawn, an orange signal and a red cross.

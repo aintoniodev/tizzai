@@ -17,9 +17,15 @@ const juez = {
   shape: { id: "juez", kind: "ellipse", label: "Juez", x: 460, y: 160 },
 };
 
+test.beforeEach(async ({ request }) => {
+  // An empty session on the session server, so its snapshot does not undo what the tests send.
+  expect((await request.post("/api/test/reset")).ok()).toBe(true);
+});
+
 async function open(page: Page) {
   await page.goto("/");
-  await page.waitForFunction(() => window.__tizzai !== undefined);
+  // The board has heard the server's snapshot before the test sends it operations.
+  await expect(page.getByTestId("voice")).toHaveText("Nadie tiene la voz");
 }
 
 async function receive(page: Page, ...ops: object[]) {
@@ -117,9 +123,13 @@ test("a signal marks a shape on the board until it is cleared", async ({ page })
   expect(await signals(page)).toEqual([]);
 });
 
+// Operations are applied in sequence order from 1 on (the shared board, #7), so a
+// test that starts with juez numbers it 1.
+const juezFirst = { ...juez, seq: 1 };
+
 test("a pointer signal points at its shape", async ({ page }) => {
   await open(page);
-  await receive(page, juez, op(3, { op: "signal", shape_id: "juez", mark: "pointer" }));
+  await receive(page, juezFirst, op(2, { op: "signal", shape_id: "juez", mark: "pointer" }));
   await settled(page);
 
   expect(await signals(page)).toMatchObject([{ shape: "juez", mark: "pointer" }]);
@@ -128,7 +138,7 @@ test("a pointer signal points at its shape", async ({ page }) => {
 
 test("a crossed-out shape stays on the board with a red cross over it", async ({ page }) => {
   await open(page);
-  await receive(page, juez, op(3, { op: "cross-out", shape_id: "juez" }));
+  await receive(page, juezFirst, op(2, { op: "cross-out", shape_id: "juez" }));
   await settled(page);
 
   const cross = await page.evaluate(() =>
@@ -238,4 +248,64 @@ test("a signal stays on its shape when the learner scrolls the board", async ({ 
   const after = await offset();
   expect(Math.abs(after.dx - before.dx)).toBeLessThan(1);
   expect(Math.abs(after.dy - before.dy)).toBeLessThan(1);
+});
+
+test("a snapshot rebuilds crosses, arrows and the current signal at once, without drawing them", async ({ page }) => {
+  await open(page);
+  const snapshot = {
+    type: "board-snapshot",
+    seq: 6,
+    ops: [
+      respuesta,
+      juez,
+      op(3, { op: "connect", arrow: { id: "respuesta->juez", from: "respuesta", to: "juez", label: "la lee" } }),
+      op(4, { op: "cross-out", shape_id: "respuesta" }),
+      op(5, { op: "signal", shape_id: "respuesta", mark: "circle" }),
+      op(6, { op: "signal", shape_id: "juez", mark: "underline" }),
+    ],
+  };
+
+  // Right after the snapshot arrives (one frame), the board is whole and nothing is being drawn.
+  const seen = await page.evaluate(async (snapshot) => {
+    window.__tizzai!.receive(snapshot);
+    await new Promise(requestAnimationFrame);
+    return {
+      ids: window.__tizzai!.api.getSceneElements().map((e) => e.id),
+      drawing: document.querySelectorAll("[data-stroke-id]").length,
+    };
+  }, snapshot);
+
+  expect(seen.ids).toEqual(
+    expect.arrayContaining(["respuesta", "juez", "respuesta->juez", "cross:respuesta:1", "cross:respuesta:2"]),
+  );
+  expect(seen.drawing).toBe(0);
+  await settled(page);
+  expect(await signals(page)).toMatchObject([{ shape: "juez", mark: "underline" }]);
+  const bound = await page.evaluate(() => {
+    const a = window.__tizzai!.api.getSceneElements().find((e) => e.id === "respuesta->juez") as any;
+    return [a?.startBinding?.elementId, a?.endBinding?.elementId];
+  });
+  expect(bound).toEqual(["respuesta", "juez"]);
+
+  // Live operations after the snapshot are drawn as usual.
+  await receive(page, op(7, { op: "clear-signal" }));
+  await settled(page);
+  expect(await signals(page)).toEqual([]);
+});
+
+test("a snapshot whose signal was cleared shows no signal", async ({ page }) => {
+  await open(page);
+  await receive(page, respuesta, op(2, { op: "signal", shape_id: "respuesta", mark: "circle" }));
+  await settled(page);
+  expect(await signals(page)).toHaveLength(1);
+
+  await receive(page, {
+    type: "board-snapshot",
+    seq: 3,
+    ops: [respuesta, op(2, { op: "signal", shape_id: "respuesta", mark: "circle" }), op(3, { op: "clear-signal" })],
+  });
+  await settled(page);
+
+  expect(await signals(page)).toEqual([]);
+  expect(await elementIds(page)).toContain("respuesta");
 });

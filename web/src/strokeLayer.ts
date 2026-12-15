@@ -55,14 +55,17 @@ export class StrokeLayer {
     group.remove();
   }
 
-  /** Show a signal made of these elements; it replaces any signal shown before. */
-  async signal(shapeId: string, mark: string, elements: readonly ExcalidrawElement[]) {
+  /**
+   * Show a signal made of these elements; it replaces any signal shown before.
+   * Without `animate` it appears whole at once, as when a snapshot is replayed.
+   */
+  async signal(shapeId: string, mark: string, elements: readonly ExcalidrawElement[], animate = true) {
     this.clearSignal();
     const group = await this.render(elements);
     group.dataset.signal = shapeId;
     group.dataset.mark = mark;
     this.signalGroup = group;
-    await this.animate(group, SIGNAL_MS);
+    if (animate) await this.animate(group, SIGNAL_MS);
   }
 
   clearSignal() {
