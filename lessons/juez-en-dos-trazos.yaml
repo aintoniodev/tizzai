@@ -1,0 +1,25 @@
+# The walking-skeleton lesson: one segment, two shapes, and the sentences that name them.
+# Ticket #4 owns the full lesson format and its checker.
+id: juez-en-dos-trazos
+title: Un juez en dos trazos
+language: es
+thread: Un juez LLM lee la respuesta de un modelo y dice si pasa o no.
+segments:
+  - id: respuesta-y-juez
+    idea: Un juez LLM evalúa la respuesta de otro modelo.
+    shapes:
+      - id: respuesta
+        kind: rectangle
+        label: Respuesta
+        x: 120
+        y: 160
+      - id: juez
+        kind: ellipse
+        label: Juez
+        x: 460
+        y: 160
+    script:
+      - say: Empezamos por la respuesta que da el modelo.
+        names: respuesta
+      - say: Luego, un juez lee esa respuesta y dice si pasa o no.
+        names: juez
