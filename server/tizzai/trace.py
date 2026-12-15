@@ -12,6 +12,8 @@ started on the server's monotonic clock, and ``type``. Event types so far:
 - ``board_op``: ``op``, the board operation sent to the devices.
 - ``learner_said``: ``text``.
 - ``interruption``.
+- ``voice_device``: ``device``, the device that now carries the microphone and
+  speaker (``None`` when no device does).
 - ``session_ended``.
 
 The trace never leaves the machine; sessions are written under ``sessions/``,

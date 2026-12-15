@@ -1,10 +1,34 @@
 import { defineConfig } from "@playwright/test";
 
+// The board tests run against their own servers, apart from a dev session on 5173/7860:
+// the session server with a scripted fake tutor (no network, no quota) and the board on Vite.
+const SERVER = 7869;
+const BOARD = 5199;
+
 export default defineConfig({
   testDir: "tests",
-  webServer: { command: "npx vite --port 5173", url: "http://localhost:5173", reuseExistingServer: true },
-  use: { baseURL: "http://localhost:5173" },
-  projects: [
-    { name: "laptop", use: { browserName: "chromium", viewport: { width: 1440, height: 900 } } },
+  // One session server, one session: tests take turns.
+  workers: 1,
+  webServer: [
+    {
+      command: `uv run python -m tizzai.fake_server --port ${SERVER}`,
+      cwd: "..",
+      env: { TIZZAI_FAKE_SESSION: "web/tests/fake/session.yaml", LOGURU_LEVEL: "WARNING" },
+      url: `http://localhost:${SERVER}/api/board/health`,
+      reuseExistingServer: false,
+    },
+    {
+      command: `npx vite --port ${BOARD}`,
+      env: { TIZZAI_SERVER: `http://localhost:${SERVER}` },
+      url: `http://localhost:${BOARD}`,
+      reuseExistingServer: false,
+    },
   ],
+  use: {
+    baseURL: `http://localhost:${BOARD}`,
+    browserName: "chromium",
+    // The voice device's microphone: Chromium's fake device, allowed without a prompt.
+    launchOptions: { args: ["--use-fake-ui-for-media-stream", "--use-fake-device-for-media-stream"] },
+  },
+  projects: [{ name: "laptop", use: { viewport: { width: 1440, height: 900 } } }],
 });

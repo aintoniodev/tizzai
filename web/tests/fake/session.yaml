@@ -1,0 +1,14 @@
+# What the fake tutor does in the board-sync tests (server: tizzai.fake_server).
+# Each voice connection plays the next reply: the first device to take the voice
+# plays the first one, the device the voice moves to plays the second.
+lesson: lesson.yaml
+replies:
+  - - draw: a
+    - say: Esta es A.
+      seconds: 2.0
+    - draw: b
+    - say: Esta es B.
+      seconds: 0.2
+  - - draw: c
+    - say: Esta es C.
+      seconds: 0.2

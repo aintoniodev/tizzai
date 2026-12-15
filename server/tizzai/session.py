@@ -32,6 +32,7 @@ class Session:
         self.trace = Trace.create(trace_dir, lesson.id)
         self.trace.record("session_started", lesson=lesson.id, model=model)
         self.context = LLMContext()
+        self._started = False
 
     @property
     def trace_path(self) -> Path:
@@ -61,11 +62,25 @@ class Session:
         return Pipeline([p for p in processors if p is not None])
 
     async def start(self, worker: PipelineWorker) -> None:
-        """Start giving the lesson: the device is ready to hear the tutor and show the board."""
-        self.context.add_message(
-            {"role": "developer", "content": "The learner is ready. Start the lesson now."}
-        )
+        """Start giving the lesson, or go on with it: a voice device is ready to hear the tutor.
+
+        A session outlives its voice connections. When the voice moves to another
+        device, a new pipeline starts on the same context, so the tutor goes on
+        from where it stopped instead of starting over.
+        """
+        if self._started:
+            content = (
+                "The learner's voice now comes from another device. "
+                "Go on with the lesson from where you stopped; do not start over."
+            )
+        else:
+            content = "The learner is ready. Start the lesson now."
+        self._started = True
+        self.context.add_message({"role": "developer", "content": content})
         await worker.queue_frames([LLMRunFrame()])
+
+    def voice_device_changed(self, device: str | None) -> None:
+        self.trace.record("voice_device", device=device)
 
     def end(self) -> None:
         self.trace.record("session_ended")
