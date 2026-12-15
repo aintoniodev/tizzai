@@ -35,7 +35,7 @@ The file name is the lesson id: short, lowercase, ASCII, words joined by `-` (`v
 
 Write in **your own words**. Never copy a sentence from a source into what the tutor says, nor follow one sentence by sentence. Use « » for quotation marks, never `"`.
 
-**Citations (private lessons with source files only).** On every sentence that makes a claim, add `cites`: the source's `id` and a `quote` copied verbatim from its file, the shortest passage that backs the claim (one sentence or less is typical), plus `where` (chapter or page) when you know it. Every segment cites at least one quote. Copy the quote exactly: same words, order, case and punctuation, whole words. Spacing, line breaks, the style of quotation marks and dashes, and line-end hyphenation do not matter. A quote is one unbroken passage; to skip words in between, cite two quotes. The tutor never sees the quotes; they let `tizzai-check` prove each claim is in the source.
+**Citations (private lessons with source files only).** On every sentence that makes a claim, add `cites`: the source's `id` and a `quote` copied verbatim from its file, the shortest passage that backs the claim (one sentence or less is typical), plus `where` (chapter or page) when you know it. Every segment cites at least one quote. Copy the quote exactly: same words, order, case and punctuation, whole words. Spacing, line breaks, the style of quotation marks and dashes, and line-end hyphenation do not matter. A quote is one unbroken passage; to skip words in between, cite two quotes. The tutor never sees the quotes; they let `tizzai-check` prove each claim is in the source. Write `cites` in block style, as in section 4, and put each quote in single quotes (`quote: '…'`, doubling any `'` inside): a quote's own `:`, `,`, `?` or `#` would otherwise break the YAML.
 
 ## 4. The format
 
@@ -72,7 +72,7 @@ A private lesson with source files also gives each source an `id` and its `file`
         names: casos
         cites:                             # the verbatim passages that back this claim
           - source: libro                  # a source id
-            quote: <passage copied exactly from the source file>
+            quote: '<passage copied exactly from the source file>'
             where: capítulo 3              # optional
 sources:
   - id: libro                              # short, used by cites
