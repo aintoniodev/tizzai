@@ -1,0 +1,162 @@
+"""The lesson checker: a broken lesson never reaches a learner.
+
+Lessons are written to temporary folders here, as YAML text, the way an author writes them.
+"""
+
+import textwrap
+
+import pytest
+from tizzai.lesson import LessonError, load_lesson
+
+GOOD = """\
+title: Una lección de prueba
+language: es
+thread: Primero vemos la respuesta y luego quién la juzga.
+segments:
+  - id: respuesta
+    idea: El modelo da una respuesta.
+    shapes:
+      - {id: respuesta, kind: rectangle, label: Respuesta, x: 100, y: 100}
+    script:
+      - say: Empezamos por la respuesta.
+        names: respuesta
+    check_question: Con tus palabras, ¿de dónde sale la respuesta?
+    hints:
+      - Mira el rectángulo.
+  - id: juez
+    idea: Un juez lee la respuesta y dice si pasa.
+    shapes:
+      - {id: juez, kind: ellipse, label: Juez, x: 400, y: 100}
+    script:
+      - say: El juez lee la respuesta.
+        names: juez
+      - say: Y la respuesta sigue ahí.
+        names: respuesta
+    check_question: ¿Qué hace el juez con la respuesta?
+    hints:
+      - Piensa en lo que entra en el juez.
+      - Y en lo que sale de él.
+"""
+
+
+def write(tmp_path, text, name="prueba"):
+    path = tmp_path / f"{name}.yaml"
+    path.write_text(textwrap.dedent(text), encoding="utf-8")
+    return path
+
+
+def problems_of(tmp_path, text):
+    with pytest.raises(LessonError) as refused:
+        load_lesson(write(tmp_path, text))
+    return refused.value.problems
+
+
+def test_a_good_lesson_loads_with_its_file_name_as_its_id(tmp_path):
+    lesson = load_lesson(write(tmp_path, GOOD, name="juez-de-prueba"))
+    assert lesson.id == "juez-de-prueba"
+    assert lesson.thread == "Primero vemos la respuesta y luego quién la juzga."
+    assert [s.id for s in lesson.segments] == ["respuesta", "juez"]
+    assert lesson.segments[1].check_question == "¿Qué hace el juez con la respuesta?"
+    assert lesson.segments[1].hints == ("Piensa en lo que entra en el juez.", "Y en lo que sale de él.")
+
+
+def test_a_segment_without_a_check_question_is_rejected(tmp_path):
+    broken = GOOD.replace("    check_question: ¿Qué hace el juez con la respuesta?\n", "")
+    assert problems_of(tmp_path, broken) == ["segment 'juez' has no check question"]
+
+
+def test_a_segment_without_hints_is_rejected(tmp_path):
+    broken = GOOD.replace("    hints:\n      - Mira el rectángulo.\n", "")
+    assert problems_of(tmp_path, broken) == ["segment 'respuesta' has no hints"]
+
+
+def test_an_empty_list_of_hints_is_rejected(tmp_path):
+    broken = GOOD.replace("    hints:\n      - Mira el rectángulo.\n", "    hints: []\n")
+    assert problems_of(tmp_path, broken) == ["segment 'respuesta' has no hints"]
+
+
+def test_a_reference_to_a_shape_that_is_not_defined_is_rejected(tmp_path):
+    broken = GOOD.replace("names: respuesta\n    check_question: ¿Qué", "names: rubrica\n    check_question: ¿Qué")
+    assert problems_of(tmp_path, broken) == ["segment 'juez' names shape 'rubrica', which is not defined"]
+
+
+def test_a_reference_to_a_shape_defined_only_in_a_later_segment_is_rejected(tmp_path):
+    broken = GOOD.replace(
+        "      - say: Empezamos por la respuesta.\n        names: respuesta\n",
+        "      - say: Empezamos por el juez.\n        names: juez\n",
+    )
+    assert problems_of(tmp_path, broken) == [
+        "segment 'respuesta' names shape 'juez', which is not defined"
+    ]
+
+
+def test_an_unknown_language_is_rejected(tmp_path):
+    broken = GOOD.replace("language: es", "language: klingon")
+    assert problems_of(tmp_path, broken) == ["unknown language 'klingon'; use one of: es, en"]
+
+
+def test_every_problem_is_reported_at_once(tmp_path):
+    broken = GOOD.replace("language: es", "language: xx").replace(
+        "    check_question: ¿Qué hace el juez con la respuesta?\n", ""
+    )
+    assert problems_of(tmp_path, broken) == [
+        "unknown language 'xx'; use one of: es, en",
+        "segment 'juez' has no check question",
+    ]
+
+
+def test_an_idea_of_more_than_one_sentence_is_rejected(tmp_path):
+    broken = GOOD.replace(
+        "idea: El modelo da una respuesta.", "idea: El modelo da una respuesta. Y luego otra."
+    )
+    assert problems_of(tmp_path, broken) == [
+        "segment 'respuesta' must state its idea in one sentence"
+    ]
+
+
+def test_a_missing_narrative_thread_is_rejected(tmp_path):
+    broken = GOOD.replace("thread: Primero vemos la respuesta y luego quién la juzga.\n", "")
+    assert problems_of(tmp_path, broken) == ["the lesson has no narrative thread"]
+
+
+def test_a_misspelt_field_is_rejected_rather_than_ignored(tmp_path):
+    broken = GOOD.replace("    hints:\n      - Mira", "    hint:\n      - Mira")
+    assert problems_of(tmp_path, broken) == [
+        "segment 'respuesta' has an unknown field 'hint'",
+        "segment 'respuesta' has no hints",
+    ]
+
+
+def test_an_unknown_shape_kind_is_rejected(tmp_path):
+    broken = GOOD.replace("kind: ellipse", "kind: hexagon")
+    assert problems_of(tmp_path, broken) == [
+        "shape 'juez' has unknown kind 'hexagon'; use one of: rectangle, ellipse, diamond"
+    ]
+
+
+def test_a_shape_id_used_twice_is_rejected(tmp_path):
+    broken = GOOD.replace("{id: juez, kind: ellipse", "{id: respuesta, kind: ellipse").replace(
+        "names: juez", "names: respuesta"
+    )
+    assert problems_of(tmp_path, broken) == ["shape id 'respuesta' is defined twice"]
+
+
+def test_a_segment_that_draws_nothing_is_rejected(tmp_path):
+    broken = GOOD.replace(
+        "    shapes:\n      - {id: respuesta, kind: rectangle, label: Respuesta, x: 100, y: 100}\n",
+        "    shapes: []\n",
+    ).replace("        names: respuesta\n    check_question: Con", "    check_question: Con")
+    assert "segment 'respuesta' draws no shape" in problems_of(tmp_path, broken)
+
+
+def test_a_file_that_is_not_yaml_is_rejected(tmp_path):
+    assert problems_of(tmp_path, "title: [sin cerrar\n")[0].startswith("not valid YAML")
+
+
+def test_every_lesson_in_the_repository_passes_the_checker():
+    from pathlib import Path
+
+    public = sorted((Path(__file__).parents[2] / "lessons").glob("*.yaml"))
+    assert public
+    for path in public:
+        load_lesson(path)

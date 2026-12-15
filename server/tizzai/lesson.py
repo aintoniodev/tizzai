@@ -1,13 +1,51 @@
 """The lesson model: a lesson is one readable file prepared before any session (ADR-0003).
 
-This is the walking-skeleton subset. Ticket #4 owns the full format, the checker
-and private lessons read from outside the repository (ADR-0004).
+A lesson file is YAML. Its id is its file name without ``.yaml``::
+
+    title: Un juez en dos trazos          # shown in the lesson picker
+    language: es                          # one of LANGUAGES
+    thread: Un juez LLM lee la respuesta…  # the narrative thread, in one sentence;
+                                          #   the tutor opens the session with it
+    segments:                             # in order; each one carries one idea
+      - id: respuesta-y-juez
+        idea: Un juez LLM evalúa …        # the idea, in one sentence
+        shapes:                           # what this segment draws (at least one)
+          - {id: juez, kind: ellipse, label: Juez, x: 460, y: 160}
+        script:                           # what the tutor says, in order
+          - say: Luego, un juez lee …
+            names: juez                   # optional: the shape this sentence names;
+                                          #   drawn just before the sentence
+        check_question: Con tus palabras, …  # closes the segment
+        hints:                            # given instead of the answer (at least one)
+          - Piensa en …
+
+:func:`load_lesson` checks the file and refuses a broken lesson with every problem
+it found, so a broken lesson never reaches a session. Shape ids are unique across
+the lesson; a sentence may name a shape of its own segment or of an earlier one.
 """
 
+import re
 from dataclasses import dataclass
 from pathlib import Path
 
 import yaml
+
+LANGUAGES = ("es", "en")
+SHAPE_KINDS = ("rectangle", "ellipse", "diamond")
+
+_LESSON_FIELDS = ("title", "language", "thread", "segments")
+_SEGMENT_FIELDS = ("id", "idea", "shapes", "script", "check_question", "hints")
+_SHAPE_FIELDS = ("id", "kind", "label", "x", "y")
+_LINE_FIELDS = ("say", "names")
+
+
+class LessonError(Exception):
+    """A lesson that cannot be given: its file is missing, unreadable or broken."""
+
+    def __init__(self, lesson: str, problems: list[str]) -> None:
+        super().__init__(f"lesson {lesson!r} is broken: " + "; ".join(problems))
+        self.lesson = lesson
+        self.problems = problems
 
 
 @dataclass(frozen=True)
@@ -31,12 +69,14 @@ class Line:
 
 @dataclass(frozen=True)
 class Segment:
-    """One idea of a lesson: what the tutor says and what it draws while saying it."""
+    """One idea of a lesson: what the tutor says, what it draws, and the check question."""
 
     id: str
     idea: str
     shapes: tuple[Shape, ...]
     script: tuple[Line, ...]
+    check_question: str
+    hints: tuple[str, ...]
 
     def shape(self, shape_id: str) -> Shape | None:
         return next((s for s in self.shapes if s.id == shape_id), None)
@@ -56,21 +96,160 @@ class Lesson:
                 return found
         return None
 
+    def segment_of(self, shape_id: str) -> Segment | None:
+        """The segment that defines a shape."""
+        return next((s for s in self.segments if s.shape(shape_id)), None)
+
+
+def lesson_id(path: Path | str) -> str:
+    return Path(path).stem
+
+
+def read_lesson_file(path: Path | str) -> dict:
+    """The raw contents of a lesson file; raises :class:`LessonError` if it is not readable YAML."""
+    path = Path(path)
+    try:
+        raw = yaml.safe_load(path.read_text(encoding="utf-8"))
+    except OSError as error:
+        raise LessonError(lesson_id(path), [f"cannot read {path}: {error.strerror}"]) from error
+    except yaml.YAMLError as error:
+        raise LessonError(lesson_id(path), [f"not valid YAML: {error}"]) from error
+    if not isinstance(raw, dict):
+        raise LessonError(lesson_id(path), ["a lesson file must be a mapping of fields"])
+    return raw
+
 
 def load_lesson(path: Path | str) -> Lesson:
-    raw = yaml.safe_load(Path(path).read_text(encoding="utf-8"))
+    """Read and check a lesson file; raise :class:`LessonError` listing every problem found."""
+    raw = read_lesson_file(path)
+    if problems := check_lesson(raw):
+        raise LessonError(lesson_id(path), problems)
     return Lesson(
-        id=raw["id"],
-        title=raw["title"],
+        id=lesson_id(path),
+        title=raw["title"].strip(),
         language=raw["language"],
-        thread=raw["thread"],
+        thread=raw["thread"].strip(),
         segments=tuple(
             Segment(
                 id=seg["id"],
-                idea=seg["idea"],
+                idea=seg["idea"].strip(),
                 shapes=tuple(Shape(**shape) for shape in seg["shapes"]),
-                script=tuple(Line(**line) for line in seg["script"]),
+                script=tuple(
+                    Line(say=line["say"].strip(), names=line.get("names"))
+                    for line in seg["script"]
+                ),
+                check_question=seg["check_question"].strip(),
+                hints=tuple(hint.strip() for hint in seg["hints"]),
             )
             for seg in raw["segments"]
         ),
     )
+
+
+def check_lesson(raw: dict) -> list[str]:
+    """Every problem in a lesson's raw contents, in the order they appear; empty if none."""
+    problems = _unknown_fields(raw, _LESSON_FIELDS, "the lesson")
+    if not _text(raw.get("title")):
+        problems.append("the lesson has no title")
+    language = raw.get("language")
+    if language not in LANGUAGES:
+        problems.append(f"unknown language {language!r}; use one of: {', '.join(LANGUAGES)}")
+    thread = raw.get("thread")
+    if not _text(thread):
+        problems.append("the lesson has no narrative thread")
+    elif _sentences(thread) != 1:
+        problems.append("the narrative thread must be one sentence")
+
+    segments = raw.get("segments")
+    if not isinstance(segments, list) or not segments:
+        problems.append("the lesson has no segments")
+        return problems
+
+    segment_ids: set[str] = set()
+    defined: set[str] = set()  # shapes defined so far, in this segment or earlier ones
+    for index, seg in enumerate(segments, start=1):
+        if not isinstance(seg, dict):
+            problems.append(f"segment {index} must be a mapping of fields")
+            continue
+        name = f"segment {seg['id']!r}" if _text(seg.get("id")) else f"segment {index}"
+        if not _text(seg.get("id")):
+            problems.append(f"{name} has no id")
+        elif seg["id"] in segment_ids:
+            problems.append(f"segment id {seg['id']!r} is used twice")
+        else:
+            segment_ids.add(seg["id"])
+        problems += _unknown_fields(seg, _SEGMENT_FIELDS, name)
+
+        idea = seg.get("idea")
+        if not _text(idea):
+            problems.append(f"{name} has no idea")
+        elif _sentences(idea) != 1:
+            problems.append(f"{name} must state its idea in one sentence")
+
+        shapes = seg.get("shapes")
+        if not isinstance(shapes, list) or not shapes:
+            problems.append(f"{name} draws no shape")
+            shapes = []
+        for shape in shapes:
+            problems += _check_shape(shape, name, defined)
+
+        script = seg.get("script")
+        if not isinstance(script, list) or not script:
+            problems.append(f"{name} has no script")
+            script = []
+        for line in script:
+            if not isinstance(line, dict) or not _text(line.get("say")):
+                problems.append(f"{name} has a script line with nothing to say")
+                continue
+            problems += _unknown_fields(line, _LINE_FIELDS, f"a script line of {name}")
+            names = line.get("names")
+            if names is not None and names not in defined:
+                problems.append(f"{name} names shape {names!r}, which is not defined")
+
+        if not _text(seg.get("check_question")):
+            problems.append(f"{name} has no check question")
+        hints = seg.get("hints")
+        if not isinstance(hints, list) or not hints or not all(_text(h) for h in hints):
+            problems.append(f"{name} has no hints")
+    return problems
+
+
+def _check_shape(shape, segment: str, defined: set[str]) -> list[str]:
+    if not isinstance(shape, dict) or not _text(shape.get("id")):
+        return [f"{segment} has a shape with no id"]
+    name = f"shape {shape['id']!r}"
+    problems = _unknown_fields(shape, _SHAPE_FIELDS, name)
+    if shape["id"] in defined:
+        problems.append(f"shape id {shape['id']!r} is defined twice")
+    defined.add(shape["id"])
+    if shape.get("kind") not in SHAPE_KINDS:
+        problems.append(
+            f"{name} has unknown kind {shape.get('kind')!r}; use one of: {', '.join(SHAPE_KINDS)}"
+        )
+    if not _text(shape.get("label")):
+        problems.append(f"{name} has no label")
+    for axis in ("x", "y"):
+        value = shape.get(axis)
+        if isinstance(value, bool) or not isinstance(value, int | float):
+            problems.append(f"{name} needs a number for {axis}")
+    return problems
+
+
+def _unknown_fields(mapping: dict, known: tuple[str, ...], name: str) -> list[str]:
+    return [f"{name} has an unknown field {key!r}" for key in mapping if key not in known]
+
+
+def _text(value) -> bool:
+    return isinstance(value, str) and bool(value.strip())
+
+
+# A sentence ends at . ! ? or …, maybe followed by closing quotes or brackets, then a space or the end.
+_SENTENCE_END = re.compile(r"[.!?…]+['\"»)\]]*(?=\s|$)")
+
+
+def _sentences(text: str) -> int:
+    """How many sentences a text holds; a last one without a full stop still counts."""
+    text = text.strip()
+    ends = [m.end() for m in _SENTENCE_END.finditer(text)]
+    unfinished = bool(text) and (not ends or ends[-1] != len(text))
+    return len(ends) + unfinished
