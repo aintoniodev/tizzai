@@ -67,8 +67,12 @@ Every session writes its trace, one JSON event per line, to `sessions/`, which g
 
 ```sh
 uv run pytest            # whole sessions, headless, against a scripted fake voice model; no network
-cd web && npx playwright test   # the board applies board operations (headless Chromium)
+cd web && npx playwright test   # the board draws board operations stroke by stroke (headless Chromium)
 ```
+
+The board tests start Vite on port 5173, or reuse one already running there. Set `TIZZAI_WEB_PORT` to run them on another port.
+
+`tizzai.checks` holds the trace checks. `unsignalled_sentences(read_trace(path))` lists sentences that talk about a shape already on the board but start without a signal on it.
 
 The live tier spends free quota and never runs in CI. Run it by hand:
 

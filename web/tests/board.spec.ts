@@ -33,6 +33,7 @@ test("each board operation adds the tutor's shape with its label written on it",
     window.__tizzai!.receive(a);
     window.__tizzai!.receive(b);
   }, [respuesta, juez]);
+  await page.waitForFunction(() => window.__tizzai!.idle());
 
   const elements = await board(page);
   expect(elements.filter((e) => e.type !== "text").map((e) => [e.id, e.type])).toEqual([
@@ -51,6 +52,7 @@ test("an operation received twice is applied once", async ({ page }) => {
     window.__tizzai!.receive(op);
     window.__tizzai!.receive(op);
   }, respuesta);
+  await page.waitForFunction(() => window.__tizzai!.idle());
 
   expect((await board(page)).filter((e) => e.type === "rectangle")).toHaveLength(1);
 });
