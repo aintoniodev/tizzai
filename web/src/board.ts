@@ -110,8 +110,12 @@ type Box = Pick<ExcalidrawElement, "type" | "x" | "y" | "width" | "height">;
 
 /** Two red strokes across a shape whose idea is rejected. */
 export function crossOutElements(shapeId: string, shape: Box) {
-  const inset = 6;
+  // Cross the shape itself, not its bounding box: inside an ellipse or a diamond
+  // the box's corners are empty.
   const { x, y, width: w, height: h } = shape;
+  const share = shape.type === "ellipse" ? (1 - Math.SQRT1_2) / 2 : shape.type === "diamond" ? 0.25 : 0;
+  const ix = Math.max(6, share * w);
+  const iy = Math.max(6, share * h);
   const stroke = (n: number, from: [number, number], to: [number, number]) => ({
     type: "line" as const,
     id: `cross:${shapeId}:${n}`,
@@ -130,8 +134,8 @@ export function crossOutElements(shapeId: string, shape: Box) {
   });
   return convertToExcalidrawElements(
     [
-      stroke(1, [x + inset, y + inset], [x + w - inset, y + h - inset]),
-      stroke(2, [x + w - inset, y + inset], [x + inset, y + h - inset]),
+      stroke(1, [x + ix, y + iy], [x + w - ix, y + h - iy]),
+      stroke(2, [x + w - ix, y + iy], [x + ix, y + h - iy]),
     ],
     { regenerateIds: false },
   );
@@ -208,16 +212,19 @@ export function signalElements(shapeId: string, mark: SignalMark, shape: Box) {
     );
   }
   if (mark === "pointer") {
+    // From up and to the left, its tip just off the shape's outline.
+    const from: [number, number] = [x - 100, y - 70];
+    const tip = edgePoint(shape, from, 6);
     return convertToExcalidrawElements(
       [
         {
           type: "arrow",
           ...common,
-          x: x - 110,
-          y: y - 70,
+          x: from[0],
+          y: from[1],
           points: [
             [0, 0],
-            [100, 64],
+            [tip[0] - from[0], tip[1] - from[1]],
           ],
           strokeWidth: 3,
         },
@@ -253,7 +260,7 @@ function center(e: Box): [number, number] {
 }
 
 /** Where the line from a shape's centre towards a point leaves the shape, plus a small gap. */
-function edgePoint(e: Box, toward: [number, number]): [number, number] {
+function edgePoint(e: Box, toward: [number, number], gap = 8): [number, number] {
   const [cx, cy] = center(e);
   const dx = toward[0] - cx;
   const dy = toward[1] - cy;
@@ -264,6 +271,5 @@ function edgePoint(e: Box, toward: [number, number]): [number, number] {
   if (e.type === "ellipse") r = 1 / Math.hypot(ux / hw, uy / hh);
   else if (e.type === "diamond") r = 1 / (Math.abs(ux) / hw + Math.abs(uy) / hh);
   else r = Math.min(hw / Math.abs(ux || 1e-9), hh / Math.abs(uy || 1e-9));
-  const gap = 8;
   return [cx + ux * (r + gap), cy + uy * (r + gap)];
 }

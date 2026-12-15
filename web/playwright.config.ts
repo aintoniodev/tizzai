@@ -1,5 +1,7 @@
 import { defineConfig } from "@playwright/test";
 
+declare const process: { env: Record<string, string | undefined> };
+
 // TIZZAI_WEB_PORT lets several checkouts run their board tests side by side.
 const port = Number(process.env.TIZZAI_WEB_PORT ?? 5173);
 
