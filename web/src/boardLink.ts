@@ -42,6 +42,10 @@ export function boardLink(handlers: {
   open();
 
   return {
+    /** Sends a message to the server; dropped if the board is not connected right now. */
+    send(message: object) {
+      if (socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify(message));
+    },
     /** Drops the connection as a network failure would, and stays away for `ms`. */
     drop(ms: number) {
       const ws = socket;
