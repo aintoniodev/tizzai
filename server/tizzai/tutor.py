@@ -64,9 +64,11 @@ Rules:
   {GO_TO_SEGMENT} with the segment to go to and learner_asked true, then give that
   segment from its first step on, as written.
 - Ask each check question once, as written, then wait for the learner.
-- When the learner's answer misses the idea of a check question, call {ANSWER_MISSED}
-  and do what it returns: it gives you a hint, or another way to explain the idea.
-  Never give the answer.
+- You judge each answer to a check question, and only that. If it hits the idea, say
+  so in a few words and go on. If it misses the idea, call {ANSWER_MISSED} and do
+  exactly what it returns: a hint, or another way to explain the idea. Do this every
+  time an answer misses, also after a hint. Never correct the answer yourself and
+  never give the answer.
 - Say only what the lesson says. If you do not know something, say "{_DONT_KNOW[lesson.language]}".
 
 Lesson: {lesson.title}
@@ -169,7 +171,9 @@ def hint(text: str) -> dict:
         "next": (
             "The answer misses the idea. Say this hint, and nothing else. Do not give "
             "the answer and do not ask the check question again. Then stop and wait "
-            "for the learner to try again."
+            "for the learner to try again. If that answer misses too, do not repeat "
+            f"this hint and do not explain it yourself: call {ANSWER_MISSED} again, and "
+            "it gives you another way to explain the idea, with a new drawing."
         ),
         "steps": str(steps),
     }
