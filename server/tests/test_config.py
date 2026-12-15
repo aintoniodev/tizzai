@@ -64,7 +64,9 @@ def test_private_lessons_are_read_from_the_configured_folder(tmp_path, monkeypat
     monkeypatch.delenv("TIZZAI_PRIVATE_LESSONS", raising=False)
     private = tmp_path / "private-lessons"
     private.mkdir()
-    config = load_config(write_env(tmp_path, f"GEMINI_API_KEY=k\nTIZZAI_PRIVATE_LESSONS={private}\n"))
+    config = load_config(
+        write_env(tmp_path, f"GEMINI_API_KEY=k\nTIZZAI_PRIVATE_LESSONS={private}\n")
+    )
     assert config.private_lessons == private.resolve()
 
 

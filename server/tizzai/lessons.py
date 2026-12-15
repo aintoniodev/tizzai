@@ -23,7 +23,12 @@ class LessonEntry:
     problems: list[str] = field(default_factory=list)
 
     def to_json(self) -> dict:
-        return {"id": self.id, "title": self.title, "private": self.private, "problems": self.problems}
+        return {
+            "id": self.id,
+            "title": self.title,
+            "private": self.private,
+            "problems": self.problems,
+        }
 
 
 class LessonCatalog:

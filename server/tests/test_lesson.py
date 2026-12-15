@@ -57,7 +57,10 @@ def test_a_good_lesson_loads_with_its_file_name_as_its_id(tmp_path):
     assert lesson.thread == "Primero vemos la respuesta y luego quién la juzga."
     assert [s.id for s in lesson.segments] == ["respuesta", "juez"]
     assert lesson.segments[1].check_question == "¿Qué hace el juez con la respuesta?"
-    assert lesson.segments[1].hints == ("Piensa en lo que entra en el juez.", "Y en lo que sale de él.")
+    assert lesson.segments[1].hints == (
+        "Piensa en lo que entra en el juez.",
+        "Y en lo que sale de él.",
+    )
 
 
 def test_a_segment_without_a_check_question_is_rejected(tmp_path):
@@ -76,8 +79,12 @@ def test_an_empty_list_of_hints_is_rejected(tmp_path):
 
 
 def test_a_reference_to_a_shape_that_is_not_defined_is_rejected(tmp_path):
-    broken = GOOD.replace("names: respuesta\n    check_question: ¿Qué", "names: rubrica\n    check_question: ¿Qué")
-    assert problems_of(tmp_path, broken) == ["segment 'juez' names shape 'rubrica', which is not defined"]
+    broken = GOOD.replace(
+        "names: respuesta\n    check_question: ¿Qué", "names: rubrica\n    check_question: ¿Qué"
+    )
+    assert problems_of(tmp_path, broken) == [
+        "segment 'juez' names shape 'rubrica', which is not defined"
+    ]
 
 
 def test_a_reference_to_a_shape_defined_only_in_a_later_segment_is_rejected(tmp_path):

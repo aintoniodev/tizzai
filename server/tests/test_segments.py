@@ -53,7 +53,10 @@ async def test_the_tutor_opens_with_the_narrative_threads_sentence(tmp_path):
     )
 
     trace = read_trace(session.trace_path)
-    assert sentences(trace)[0]["text"] == "Un juez LLM lee la respuesta de un modelo y dice si pasa o no."
+    assert (
+        sentences(trace)[0]["text"]
+        == "Un juez LLM lee la respuesta de un modelo y dice si pasa o no."
+    )
     first_draw = next(e["t"] for e in trace if e["type"] == "board_op")
     assert sentences(trace)[0]["started_at"] < first_draw
 
@@ -66,7 +69,9 @@ async def test_each_segment_closes_with_its_check_question_and_waits_for_the_lea
     )
 
     trace = read_trace(session.trace_path)
-    said = [(e["type"], e.get("text")) for e in trace if e["type"] in ("tutor_sentence", "learner_said")]
+    said = [
+        (e["type"], e.get("text")) for e in trace if e["type"] in ("tutor_sentence", "learner_said")
+    ]
     assert said[-2:] == [
         ("tutor_sentence", "Con tus palabras, ¿qué hace el juez con la respuesta del modelo?"),
         ("learner_said", "Decide si pasa."),
@@ -83,7 +88,9 @@ async def test_the_trace_records_when_each_segment_starts_and_ends(tmp_path):
     )
 
     trace = read_trace(session.trace_path)
-    marks = [(e["type"], e.get("segment"), e.get("text")) for e in trace if e["type"] != "tool_call"]
+    marks = [
+        (e["type"], e.get("segment"), e.get("text")) for e in trace if e["type"] != "tool_call"
+    ]
     assert marks == [
         ("session_started", None, None),
         ("tutor_sentence", None, "Primero la respuesta, y después quién la juzga."),

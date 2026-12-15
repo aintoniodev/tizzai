@@ -72,7 +72,9 @@ async def test_a_short_real_session_opens_with_the_thread_and_draws_each_shape_a
         print(event)
 
     opening = next(e for e in trace if e["type"] == "tutor_sentence")
-    assert opening["text"].rstrip(".") == lesson.thread.rstrip("."), "it did not open with the thread"
+    assert opening["text"].rstrip(".") == lesson.thread.rstrip("."), (
+        "it did not open with the thread"
+    )
     sentences = after_the_opening(trace)
     assert segment_given(trace, shapes), "the tutor did not draw and name every shape"
     drawn = {e["op"]["shape"]["id"]: e["t"] for e in trace if e["type"] == "board_op"}

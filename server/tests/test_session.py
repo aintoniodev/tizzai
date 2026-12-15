@@ -144,7 +144,9 @@ async def test_a_session_given_a_broken_lesson_refuses_to_start(tmp_path):
     tutor = FakeTutor(replies=[[draw("respuesta"), say("Esto no debería oírse.")]])
 
     with pytest.raises(SessionRefused):
-        await run_headless_session(broken, tutor, ScriptedLearner(), trace_dir=tmp_path / "sessions")
+        await run_headless_session(
+            broken, tutor, ScriptedLearner(), trace_dir=tmp_path / "sessions"
+        )
 
     [trace_path] = (tmp_path / "sessions").glob("*.jsonl")
     trace = read_trace(trace_path)

@@ -1,4 +1,4 @@
-"""The lesson catalog: public lessons from the repository and private ones from outside it (ADR-0004)."""
+"""The lesson catalog: public lessons from the repository, private ones from outside it."""
 
 import shutil
 from pathlib import Path

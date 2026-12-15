@@ -135,8 +135,7 @@ def load_lesson(path: Path | str) -> Lesson:
                 idea=seg["idea"].strip(),
                 shapes=tuple(Shape(**shape) for shape in seg["shapes"]),
                 script=tuple(
-                    Line(say=line["say"].strip(), names=line.get("names"))
-                    for line in seg["script"]
+                    Line(say=line["say"].strip(), names=line.get("names")) for line in seg["script"]
                 ),
                 check_question=seg["check_question"].strip(),
                 hints=tuple(hint.strip() for hint in seg["hints"]),
@@ -243,7 +242,8 @@ def _text(value) -> bool:
     return isinstance(value, str) and bool(value.strip())
 
 
-# A sentence ends at . ! ? or …, maybe followed by closing quotes or brackets, then a space or the end.
+# A sentence ends at . ! ? or …, maybe followed by closing quotes or brackets,
+# then a space or the end.
 _SENTENCE_END = re.compile(r"[.!?…]+['\"»)\]]*(?=\s|$)")
 
 
