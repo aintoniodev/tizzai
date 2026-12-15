@@ -21,15 +21,39 @@ from pipecat.services.llm_service import FunctionCallParams, LLMService
 
 from tizzai import tutor
 from tizzai.board import Board
-from tizzai.lesson import Lesson
+from tizzai.lesson import Lesson, LessonError, lesson_id, load_lesson
 from tizzai.trace import Trace, TraceObserver
 
 
+class SessionRefused(Exception):
+    """The session did not start: its lesson is broken. The trace says why."""
+
+    def __init__(self, error: LessonError, trace_path: Path) -> None:
+        super().__init__(str(error))
+        self.problems = error.problems
+        self.trace_path = trace_path
+
+
 class Session:
-    def __init__(self, lesson: Lesson, *, trace_dir: Path, model: str) -> None:
+    def __init__(self, lesson: Lesson | Path, *, trace_dir: Path, model: str) -> None:
+        """A session of a lesson, given as its file or as a lesson already loaded.
+
+        A broken lesson file is refused before the session starts: the trace
+        records ``session_refused`` with the checker's problems, and
+        :class:`SessionRefused` is raised.
+        """
+        if isinstance(lesson, Lesson):
+            self.trace = Trace.create(trace_dir, lesson.id)
+        else:
+            self.trace = Trace.create(trace_dir, lesson_id(lesson))
+            try:
+                lesson = load_lesson(lesson)
+            except LessonError as error:
+                self.trace.record("session_refused", lesson=error.lesson, problems=error.problems)
+                self.trace.close()
+                raise SessionRefused(error, self.trace.path) from error
         self.lesson = lesson
         self.board = Board()
-        self.trace = Trace.create(trace_dir, lesson.id)
         self.trace.record("session_started", lesson=lesson.id, model=model)
         self.context = LLMContext()
 

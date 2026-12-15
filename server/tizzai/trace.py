@@ -3,6 +3,7 @@
 Each line of the file is one JSON event with ``t``, the seconds since the session
 started on the server's monotonic clock, and ``type``. Event types so far:
 
+- ``session_refused``: ``lesson``, ``problems``. The lesson was broken; nothing follows.
 - ``session_started``: ``lesson``, ``model``.
 - ``tutor_sentence``: ``text`` and ``started_at`` (when its first words arrived).
   Written once the sentence is complete, so ``t`` is when it ended.

@@ -5,7 +5,9 @@ These tests look at a session from the outside, through the trace it writes.
 
 from pathlib import Path
 
+import pytest
 from tizzai.lesson import load_lesson
+from tizzai.session import SessionRefused
 from tizzai.testing import FakeTutor, ScriptedLearner, draw, run_headless_session, say
 from tizzai.trace import read_trace
 
@@ -130,3 +132,25 @@ async def test_the_trace_holds_the_whole_session_in_order(tmp_path):
     ]
     times = [e["t"] for e in trace]
     assert times == sorted(times)
+
+
+async def test_a_session_given_a_broken_lesson_refuses_to_start(tmp_path):
+    broken = tmp_path / "lessons" / "sin-pregunta.yaml"
+    broken.parent.mkdir()
+    broken.write_text(
+        LESSON.read_text(encoding="utf-8").replace("    check_question:", "    question:"),
+        encoding="utf-8",
+    )
+    tutor = FakeTutor(replies=[[draw("respuesta"), say("Esto no debería oírse.")]])
+
+    with pytest.raises(SessionRefused):
+        await run_headless_session(broken, tutor, ScriptedLearner(), trace_dir=tmp_path / "sessions")
+
+    [trace_path] = (tmp_path / "sessions").glob("*.jsonl")
+    trace = read_trace(trace_path)
+    assert [e["type"] for e in trace] == ["session_refused"]
+    assert trace[0]["lesson"] == "sin-pregunta"
+    assert trace[0]["problems"] == [
+        "segment 'respuesta-y-juez' has an unknown field 'question'",
+        "segment 'respuesta-y-juez' has no check question",
+    ]

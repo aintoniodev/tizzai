@@ -207,14 +207,17 @@ class HeadlessResult:
 
 
 async def run_headless_session(
-    lesson: Lesson,
+    lesson: Lesson | Path,
     tutor_service: FakeTutor,
     learner: ScriptedLearner,
     *,
     trace_dir: Path,
     turn_timeout: float = 10.0,
 ) -> HeadlessResult:
-    """Run one whole session of ``lesson`` and return where its trace is."""
+    """Run one whole session of ``lesson`` (loaded, or its file) and return where its trace is.
+
+    Raises :class:`~tizzai.session.SessionRefused` for a broken lesson file.
+    """
     session = Session(lesson, trace_dir=trace_dir, model=FAKE_MODEL)
     device = HeadlessDevice()
     pipeline: Pipeline = session.pipeline(tutor_service, transport_out=device)
