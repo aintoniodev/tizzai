@@ -2,7 +2,7 @@
 
 A voice tutor that explains a topic by drawing on a hand-drawn whiteboard while it talks, and stops the moment you speak. Spanish first.
 
-**Status:** pre-alpha. Nothing runs yet. The spec and its tickets live in this repo's issues.
+**Status:** pre-alpha. A walking skeleton runs: the tutor gives one segment out loud on the laptop and draws its two shapes. The spec and its tickets live in this repo's issues.
 
 ## What it will do
 
@@ -19,6 +19,52 @@ A voice tutor that explains a topic by drawing on a hand-drawn whiteboard while 
 - **Lessons:** prepared ahead by a strong model and given live by the voice model. See [ADR-0003](docs/adr/0003-lessons-are-prepared-ahead-and-given-live.md).
 
 The words this project uses are defined in [GLOSSARY.md](GLOSSARY.md).
+
+## Run it
+
+You need [uv](https://docs.astral.sh/uv/), Node 22 or later, and a free Gemini API key from Google AI Studio.
+
+1. Put the key in `.env` at the repository root (see `.env.example`):
+
+   ```sh
+   cp .env.example .env   # then set GEMINI_API_KEY
+   ```
+
+2. Start the session server (Pipecat, on http://localhost:7860):
+
+   ```sh
+   uv sync
+   uv run tizzai
+   ```
+
+3. In a second terminal, start the board:
+
+   ```sh
+   cd web
+   npm install
+   npm run dev
+   ```
+
+4. Open http://localhost:5173 on the laptop, press **Empezar la lección** and allow the microphone. The tutor gives the lesson out loud and draws each shape just before it names it.
+
+The model is Gemini 4 Live (`models/gemini-4-live`). To use Gemini 3.8 Live instead, set `TIZZAI_MODEL=models/gemini-3.8-live` in `.env`. Only these two free-tier Live models are accepted. To give another lesson, set `TIZZAI_LESSON` to its file.
+
+Every session writes its trace, one JSON event per line, to `sessions/`, which git does not track.
+
+## Tests
+
+```sh
+uv run pytest            # whole sessions, headless, against a scripted fake voice model; no network
+cd web && npx playwright test   # the board applies board operations (headless Chromium)
+```
+
+The live tier spends free quota and never runs in CI. Run it by hand:
+
+```sh
+uv run pytest -m live -s   # a short real session on Gemini Live, no screen; prints its trace
+# with the server running (uv run tizzai):
+cd web && npx playwright test -c playwright.live.config.ts   # real session over WebRTC, fake microphone
+```
 
 ## Quality bar
 
