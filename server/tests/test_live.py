@@ -23,14 +23,19 @@ from tizzai.trace import read_trace
 pytestmark = pytest.mark.live
 
 
+def after_the_opening(trace) -> list[dict]:
+    """The tutor's sentences after the first one, which gives the narrative thread."""
+    return [e for e in trace if e["type"] == "tutor_sentence"][1:]
+
+
 def segment_given(trace, shapes) -> bool:
-    """Every shape is drawn and named by a sentence the tutor said."""
+    """Every shape is drawn and named by a sentence the tutor said after its opening."""
     drawn = {e["op"]["shape"]["id"] for e in trace if e["type"] == "board_op"}
-    said = " ".join(e["text"].lower() for e in trace if e["type"] == "tutor_sentence")
+    said = " ".join(e["text"].lower() for e in after_the_opening(trace))
     return all(s.id in drawn and s.label.lower() in said for s in shapes)
 
 
-async def test_a_short_real_session_draws_both_shapes_as_the_tutor_names_them():
+async def test_a_short_real_session_opens_with_the_thread_and_draws_each_shape_as_it_names_it():
     config = load_config()
     catalog = LessonCatalog(config.public_lessons, config.private_lessons)
     lesson = load_lesson(catalog.path(config.default_lesson))
@@ -66,7 +71,9 @@ async def test_a_short_real_session_draws_both_shapes_as_the_tutor_names_them():
     for event in trace:
         print(event)
 
-    sentences = [e for e in trace if e["type"] == "tutor_sentence"]
+    opening = next(e for e in trace if e["type"] == "tutor_sentence")
+    assert opening["text"].rstrip(".") == lesson.thread.rstrip("."), "it did not open with the thread"
+    sentences = after_the_opening(trace)
     assert segment_given(trace, shapes), "the tutor did not draw and name every shape"
     drawn = {e["op"]["shape"]["id"]: e["t"] for e in trace if e["type"] == "board_op"}
     assert [op["shape"]["id"] for op in device.board_ops()] == list(drawn)

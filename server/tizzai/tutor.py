@@ -60,8 +60,10 @@ Shapes you can draw:
 {shapes}
 
 Give the lesson doing every step in this order. Open with the narrative thread's
-sentence, the first step. After each "ask" step, stop and wait for the learner;
-once they have answered, carry on with the next step.
+sentence, the first step, and go straight on to step 2. Do every step up to the
+next "ask" step in one go, without stopping and without waiting for the learner.
+Only after an "ask" step, stop and wait for the learner; once they have answered,
+carry on with the next step in the same way.
 {steps}
 
 When the learner is ready, start with step 1.
