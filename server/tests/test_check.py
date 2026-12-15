@@ -5,8 +5,10 @@ and, for a private lesson, a place outside the repository (ADR-0004).
 """
 
 import subprocess
+import tempfile
 from pathlib import Path
 
+import pytest
 from tizzai.check import main
 from tizzai.config import REPO_ROOT
 
@@ -125,4 +127,134 @@ def test_straight_double_quotes_fail_because_they_break_the_tutors_steps(tmp_pat
     assert main([str(write(tmp_path, quoted))]) == 1
     assert capsys.readouterr().out == (
         "broken prueba:\n  - segment 'respuesta' uses straight double quotes; write « » instead\n"
+    )
+
+
+# Cited quotes (#12). A private lesson may cite, for each claim, a verbatim quote from a
+# source file kept in the private lessons folder; `tizzai-check` finds every quote there.
+# The source texts below are written for these tests.
+
+SOURCE_TEXT = """\
+Capítulo 3. Jueces
+
+Un juez automático se compara con etiquetas humanas antes
+de usarlo. Sin esa comparación, su tasa de aprobados no dice nada.
+"""
+
+CITED = LESSON.replace(
+    "        names: respuesta\n",
+    "        names: respuesta\n"
+    "        cites:\n"
+    "          - source: libro\n"
+    "            quote: Un juez automático se compara con etiquetas humanas\n"
+    "            where: capítulo 3\n",
+).replace(
+    "sources:\n  - title: Un libro de prueba\n",
+    "sources:\n  - id: libro\n    title: Un libro de prueba\n    file: fuentes/libro.txt\n",
+)
+
+
+@pytest.fixture
+def private(tmp_path, monkeypatch):
+    """A private lessons folder outside the repository, holding one source file."""
+    folder = tmp_path / "privadas"
+    (folder / "fuentes").mkdir(parents=True)
+    (folder / "fuentes" / "libro.txt").write_text(SOURCE_TEXT, encoding="utf-8")
+    monkeypatch.setenv("TIZZAI_PRIVATE_LESSONS", str(folder))
+    return folder
+
+
+def test_a_quote_found_in_its_source_passes(private, capsys):
+    assert main(["--private", str(write(private, CITED))]) == 0, capsys.readouterr().out
+
+
+def test_a_quote_not_in_its_source_fails(private, capsys):
+    wrong = CITED.replace("etiquetas humanas", "etiquetas de máquina")
+    assert main(["--private", str(write(private, wrong))]) == 1
+    assert capsys.readouterr().out == (
+        "broken prueba:\n"
+        "  - segment 'respuesta' quotes «Un juez automático se compara con etiquetas de máquina», "
+        "which is not in source 'libro' (fuentes/libro.txt)\n"
+    )
+
+
+def test_a_source_file_that_is_missing_fails(private, capsys):
+    (private / "fuentes" / "libro.txt").unlink()
+    assert main(["--private", str(write(private, CITED))]) == 1
+    assert capsys.readouterr().out == (
+        "broken prueba:\n"
+        "  - source 'libro' has no file fuentes/libro.txt in the private lessons folder\n"
+    )
+
+
+def test_a_cited_source_without_a_file_fails(private, capsys):
+    fileless = CITED.replace("    file: fuentes/libro.txt\n", "")
+    assert main(["--private", str(write(private, fileless))]) == 1
+    assert capsys.readouterr().out == (
+        "broken prueba:\n  - source 'libro' is quoted but has no file to check the quotes against\n"
+    )
+
+
+@pytest.mark.parametrize("outside", ["../libro.txt", "/etc/hostname"])
+def test_a_source_file_outside_the_private_folder_fails(private, capsys, outside):
+    elsewhere = CITED.replace("file: fuentes/libro.txt", f"file: {outside}")
+    assert main(["--private", str(write(private, elsewhere))]) == 1
+    assert capsys.readouterr().out == (
+        "broken prueba:\n"
+        f"  - source 'libro' names file {outside}; source files must lie inside the private "
+        "lessons folder (ADR-0004)\n"
+    )
+
+
+def test_a_source_file_that_leads_into_the_repository_fails(private, capsys):
+    (private / "fuentes" / "libro.txt").unlink()
+    (private / "fuentes" / "libro.txt").symlink_to(REPO_ROOT / "README.md")
+    assert main(["--private", str(write(private, CITED))]) == 1
+    assert capsys.readouterr().out == (
+        "broken prueba:\n"
+        "  - source 'libro' leads into the repository; source files must lie outside it "
+        "(ADR-0004)\n"
+    )
+
+
+def test_quotes_cannot_be_checked_without_a_private_folder(private, tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("TIZZAI_PRIVATE_LESSONS", "")
+    assert main(["--private", str(write(tmp_path, CITED))]) == 1
+    assert capsys.readouterr().out == (
+        "broken prueba:\n"
+        "  - the lesson quotes its sources, but TIZZAI_PRIVATE_LESSONS is not set, so the "
+        "quotes cannot be checked\n"
+    )
+
+
+def test_a_lesson_in_the_repository_quotes_nothing(private, capsys):
+    with tempfile.TemporaryDirectory(dir=REPO_ROOT) as folder:  # removed on exit, never committed
+        assert main([str(write(Path(folder), CITED))]) == 1
+    assert capsys.readouterr().out == (
+        "broken prueba:\n"
+        "  - a lesson in the repository quotes its sources; quotes belong only in private "
+        "lessons, and public ones stay in our own words (ADR-0004)\n"
+    )
+
+
+def test_given_source_files_every_segment_cites_a_quote(private, capsys):
+    second = CITED.replace(
+        "sources:\n",
+        "  - id: juez\n"
+        "    idea: Un juez lee la respuesta.\n"
+        "    shapes:\n"
+        "      - {id: juez, kind: ellipse, label: Juez, x: 400, y: 100}\n"
+        "    script:\n"
+        "      - say: Un juez lee la respuesta.\n"
+        "        names: juez\n"
+        "    check_question: Con tus palabras, ¿qué hace el juez?\n"
+        "    hints:\n"
+        "      - Mira la elipse.\n"
+        "sources:\n",
+    )
+    assert main(["--private", str(write(private, second))]) == 1
+    assert capsys.readouterr().out == (
+        "broken prueba:\n"
+        "  - segment 'juez' cites no quote, though the lesson's sources have files; "
+        "back its claims with quotes\n"
     )
