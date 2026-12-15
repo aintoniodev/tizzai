@@ -11,6 +11,8 @@ started on the server's monotonic clock, and ``type``. Event types so far:
   stopped playing out of the output transport.
 - ``tool_call``: ``name``, ``arguments``.
 - ``board_op``: ``op``, the board operation sent to the devices.
+- ``segment_started`` / ``segment_ended``: ``segment``. A segment starts when the
+  tutor goes to it and ends when it goes to another one, or when the session ends.
 - ``learner_said``: ``text``.
 - ``interruption``.
 - ``session_ended``.

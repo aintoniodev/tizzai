@@ -7,6 +7,7 @@ as a transcription, and stops its reply on an interruption.
 """
 
 import asyncio
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -85,7 +86,16 @@ class FakeTutor(LLMService):
     each later one when the learner speaks.
     """
 
-    def __init__(self, replies: list[list[Say | Call]], **kwargs) -> None:
+    @classmethod
+    def obedient(cls, **kwargs) -> "FakeTutor":
+        """A fake that follows the numbered steps of the instructions the session gives it.
+
+        It says each ``say`` and ``ask`` step, calls each ``call`` step, and after
+        each ``ask`` waits for the learner before going on.
+        """
+        return cls(replies=None, **kwargs)
+
+    def __init__(self, replies: list[list[Say | Call]] | None, **kwargs) -> None:
         super().__init__(
             settings=LLMSettings(
                 model=FAKE_MODEL,
@@ -102,7 +112,8 @@ class FakeTutor(LLMService):
             ),
             **kwargs,
         )
-        self._replies = list(replies)
+        self._replies = None if replies is None else list(replies)
+        self.instructions: str | None = None  # set by the session, as Gemini Live's settings are
         self._reply_task: asyncio.Task | None = None
         self._started = False
         self._calls = 0
@@ -135,6 +146,8 @@ class FakeTutor(LLMService):
             await self.push_frame(frame, direction)
 
     def _start_reply(self) -> None:
+        if self._replies is None:
+            self._replies = _steps_of(self.instructions or "")
         reply = self._replies.pop(0) if self._replies else []
         self._reply_task = self.create_task(self._play(reply))
 
@@ -179,6 +192,26 @@ class FakeTutor(LLMService):
             await asyncio.sleep(step.seconds / len(chunks))
 
 
+_STEP = re.compile(
+    r'^\d+\. (?:call (?P<tool>\w+) with (?P<arg>\w+) "(?P<value>[^"]*)"'
+    r'|say: "(?P<say>.*)"|ask: "(?P<ask>.*)")$',
+    re.MULTILINE,
+)
+
+
+def _steps_of(instructions: str) -> list[list[Say | Call]]:
+    """The replies an obedient tutor gives: the numbered steps, cut after each "ask"."""
+    replies: list[list[Say | Call]] = [[]]
+    for step in _STEP.finditer(instructions):
+        if step["tool"]:
+            replies[-1].append(Call(step["tool"], {step["arg"]: step["value"]}))
+        else:
+            replies[-1].append(say(step["say"] or step["ask"]))
+            if step["ask"] is not None:
+                replies.append([])
+    return [reply for reply in replies if reply]
+
+
 class HeadlessDevice(FrameProcessor):
     """Stands in for the browser: keeps the RTVI messages the session sends to devices."""
 
@@ -219,6 +252,7 @@ async def run_headless_session(
     Raises :class:`~tizzai.session.SessionRefused` for a broken lesson file.
     """
     session = Session(lesson, trace_dir=trace_dir, model=FAKE_MODEL)
+    tutor_service.instructions = session.instructions()
     device = HeadlessDevice()
     pipeline: Pipeline = session.pipeline(tutor_service, transport_out=device)
     worker = PipelineWorker(pipeline, observers=session.observers(), cancel_on_idle_timeout=False)

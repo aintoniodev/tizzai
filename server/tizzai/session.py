@@ -21,7 +21,7 @@ from pipecat.services.llm_service import FunctionCallParams, LLMService
 
 from tizzai import tutor
 from tizzai.board import Board
-from tizzai.lesson import Lesson, LessonError, lesson_id, load_lesson
+from tizzai.lesson import Lesson, LessonError, Segment, lesson_id, load_lesson
 from tizzai.trace import Trace, TraceObserver
 
 
@@ -54,6 +54,7 @@ class Session:
                 raise SessionRefused(error, self.trace.path) from error
         self.lesson = lesson
         self.board = Board()
+        self.current_segment: Segment | None = None  # none until the tutor enters the first
         self.trace.record("session_started", lesson=lesson.id, model=model)
         self.context = LLMContext()
 
@@ -80,6 +81,9 @@ class Session:
         """The session pipeline around a speech-to-speech service."""
         s2s.add_extension(BoardRelay(self))
         s2s.register_function(tutor.DRAW_SHAPE, self._draw_shape, cancel_on_interruption=False)
+        s2s.register_function(
+            tutor.GO_TO_SEGMENT, self._go_to_segment, cancel_on_interruption=False
+        )
         user, assistant = LLMContextAggregatorPair(self.context)
         processors = [transport_in, user, s2s, transport_out, assistant]
         return Pipeline([p for p in processors if p is not None])
@@ -92,13 +96,31 @@ class Session:
         await worker.queue_frames([LLMRunFrame()])
 
     def end(self) -> None:
+        if self.current_segment:
+            self.trace.record("segment_ended", segment=self.current_segment.id)
+            self.current_segment = None
         self.trace.record("session_ended")
         self.trace.close()
 
+    def go_to_segment(self, segment_id: str) -> bool:
+        """Move the session to a segment: the current one ends and this one starts."""
+        segment = next((s for s in self.lesson.segments if s.id == segment_id), None)
+        if segment is None:
+            return False
+        if segment is not self.current_segment:
+            if self.current_segment:
+                self.trace.record("segment_ended", segment=self.current_segment.id)
+            self.current_segment = segment
+            self.trace.record("segment_started", segment=segment.id)
+        return True
+
     def apply_tool_call(self, call: FunctionCallFromLLM) -> dict | None:
-        """Apply a tutor tool call to the board; return the board operation, if any."""
+        """Apply a tutor tool call to the session; return the board operation, if any."""
         arguments = dict(call.arguments)
         self.trace.record("tool_call", name=call.function_name, arguments=arguments)
+        if call.function_name == tutor.GO_TO_SEGMENT:
+            self.go_to_segment(str(arguments.get("segment_id")))
+            return None
         if call.function_name != tutor.DRAW_SHAPE:
             return None
         shape = self.lesson.shape(str(arguments.get("shape_id")))
@@ -121,9 +143,18 @@ class Session:
         # first draw call in the live test.
         await params.result_callback(result, properties=FunctionCallResultProperties(run_llm=True))
 
+    async def _go_to_segment(self, params: FunctionCallParams) -> None:
+        # BoardRelay has already moved the session when the call arrived.
+        segment_id = params.arguments.get("segment_id")
+        if any(s.id == segment_id for s in self.lesson.segments):
+            result = {"ok": True}
+        else:
+            result = {"ok": False, "error": f"no segment {segment_id!r} in this lesson"}
+        await params.result_callback(result, properties=FunctionCallResultProperties(run_llm=True))
+
 
 class BoardRelay(BaseLLMExtension):
-    """Draws on the board the moment a tool call arrives from the speech-to-speech service.
+    """Applies a tool call the moment it arrives from the speech-to-speech service.
 
     Pipecat runs tool handlers in their own task, which may start after the
     service has already pushed the words that follow the call. Sync is

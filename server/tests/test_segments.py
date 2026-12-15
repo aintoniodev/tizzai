@@ -1,0 +1,106 @@
+"""The narrative thread and the segments, as a whole session shows them in its trace.
+
+The fake tutor here is obedient: it does, in order, the numbered steps of the
+instructions the session gives it, the way Gemini Live is meant to.
+"""
+
+from pathlib import Path
+
+from tizzai.lesson import load_lesson
+from tizzai.testing import FakeTutor, ScriptedLearner, run_headless_session
+from tizzai.trace import read_trace
+
+JUEZ = Path(__file__).parents[2] / "lessons" / "juez-en-dos-trazos.yaml"
+
+TWO_SEGMENTS = """\
+title: Dos ideas
+language: es
+thread: Primero la respuesta, y después quién la juzga.
+segments:
+  - id: respuesta
+    idea: El modelo da una respuesta.
+    shapes:
+      - {id: respuesta, kind: rectangle, label: Respuesta, x: 100, y: 100}
+    script:
+      - say: Esto es lo que contesta el modelo.
+      - say: Lo dibujo como una caja.
+        names: respuesta
+    check_question: ¿De dónde sale la respuesta?
+    hints:
+      - Mira la caja.
+  - id: juez
+    idea: Un juez lee la respuesta y dice si pasa.
+    shapes:
+      - {id: juez, kind: ellipse, label: Juez, x: 400, y: 100}
+    script:
+      - say: Aquí entra el juez.
+        names: juez
+    check_question: ¿Qué hace el juez?
+    hints:
+      - Piensa en lo que sale del juez.
+"""
+
+
+def sentences(trace):
+    return [e for e in trace if e["type"] == "tutor_sentence"]
+
+
+async def test_the_tutor_opens_with_the_narrative_threads_sentence(tmp_path):
+    lesson = load_lesson(JUEZ)
+
+    session = await run_headless_session(
+        lesson, FakeTutor.obedient(), ScriptedLearner(says=["Decide si pasa."]), trace_dir=tmp_path
+    )
+
+    trace = read_trace(session.trace_path)
+    assert sentences(trace)[0]["text"] == "Un juez LLM lee la respuesta de un modelo y dice si pasa o no."
+    first_draw = next(e["t"] for e in trace if e["type"] == "board_op")
+    assert sentences(trace)[0]["started_at"] < first_draw
+
+
+async def test_each_segment_closes_with_its_check_question_and_waits_for_the_learner(tmp_path):
+    lesson = load_lesson(JUEZ)
+
+    session = await run_headless_session(
+        lesson, FakeTutor.obedient(), ScriptedLearner(says=["Decide si pasa."]), trace_dir=tmp_path
+    )
+
+    trace = read_trace(session.trace_path)
+    said = [(e["type"], e.get("text")) for e in trace if e["type"] in ("tutor_sentence", "learner_said")]
+    assert said[-2:] == [
+        ("tutor_sentence", "Con tus palabras, ¿qué hace el juez con la respuesta del modelo?"),
+        ("learner_said", "Decide si pasa."),
+    ]
+
+
+async def test_the_trace_records_when_each_segment_starts_and_ends(tmp_path):
+    path = tmp_path / "dos-ideas.yaml"
+    path.write_text(TWO_SEGMENTS, encoding="utf-8")
+    learner = ScriptedLearner(says=["Del modelo.", "Dice si pasa."])
+
+    session = await run_headless_session(
+        path, FakeTutor.obedient(), learner, trace_dir=tmp_path / "sessions"
+    )
+
+    trace = read_trace(session.trace_path)
+    marks = [(e["type"], e.get("segment"), e.get("text")) for e in trace if e["type"] != "tool_call"]
+    assert marks == [
+        ("session_started", None, None),
+        ("tutor_sentence", None, "Primero la respuesta, y después quién la juzga."),
+        ("segment_started", "respuesta", None),
+        ("tutor_sentence", None, "Esto es lo que contesta el modelo."),
+        ("board_op", None, None),
+        ("tutor_sentence", None, "Lo dibujo como una caja."),
+        ("tutor_sentence", None, "¿De dónde sale la respuesta?"),
+        ("learner_said", None, "Del modelo."),
+        ("segment_ended", "respuesta", None),
+        ("segment_started", "juez", None),
+        ("board_op", None, None),
+        ("tutor_sentence", None, "Aquí entra el juez."),
+        ("tutor_sentence", None, "¿Qué hace el juez?"),
+        ("learner_said", None, "Dice si pasa."),
+        ("segment_ended", "juez", None),
+        ("session_ended", None, None),
+    ]
+    times = [e["t"] for e in trace]
+    assert times == sorted(times)
