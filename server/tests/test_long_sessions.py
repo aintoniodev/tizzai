@@ -16,6 +16,7 @@ from tizzai.testing import (
     pause,
     resumption_handle,
     run_offline_live_session,
+    run_offline_voice_switch,
     speaks_unasked,
     turn_complete,
     tutor_draws,
@@ -262,3 +263,51 @@ async def test_a_tutor_that_resumes_by_itself_is_asked_to_carry_on_once_it_stops
         "Luego, un juez lee esa respuesta y dice si pasa o no.",
     ]
     assert [op["seq"] for op in session.device.board_ops()] == [1, 2]
+
+
+async def test_a_voice_switch_is_not_a_reconnection_and_a_later_drop_resumes_the_session(tmp_path):
+    # The voice moving to another device (#7) opens a new pipeline and a new
+    # Gemini Live connection on the same session. That is not a dropped
+    # connection: a GoAway pending on the old one is dropped with it. A drop on
+    # the new connection resumes it, and the note names where the session is,
+    # including what the first device's pipeline did.
+    lesson = load_lesson(LESSON)
+    gemini = FakeGeminiLive(
+        [
+            resumption_handle("handle-laptop"),
+            tutor_enters("respuesta-y-juez"),
+            tutor_draws("respuesta"),
+            tutor_says("Empezamos por la respuesta que da el modelo."),
+            going_away(seconds=30),
+        ],
+        [
+            resumption_handle("handle-ipad"),
+            tutor_says("Seguimos con la respuesta del modelo."),
+            pause(),
+            drop(),
+        ],
+        [
+            tutor_draws("juez"),
+            tutor_says("Luego, un juez lee esa respuesta y dice si pasa o no."),
+            turn_complete(),
+        ],
+    )
+
+    result = await run_offline_voice_switch(
+        lesson, gemini, devices=("laptop", "ipad"), trace_dir=tmp_path
+    )
+
+    trace = read_trace(result.trace_path)
+    assert [e["device"] for e in events(trace, "voice_device")][:2] == ["laptop", "ipad"]
+    assert len(events(trace, "connection_closing")) == 1
+    [reconnection] = events(trace, "reconnection")
+    assert reconnection["reason"] == "connection_lost"
+    assert reconnection["resumption_handle"] == "handle-ipad"
+    # The new device's connection starts afresh from the session's context.
+    assert gemini.handles() == [None, None, "handle-ipad"]
+    [note] = gemini.notes()[2]
+    assert 'segment "respuesta-y-juez"' in note
+    assert 'do not draw them again: "respuesta".' in note
+    assert 'shape_id "juez" just before' in note
+    drawn = [(e["op"]["seq"], e["op"]["shape"]["id"]) for e in events(trace, "board_op")]
+    assert drawn == [(1, "respuesta"), (2, "juez")]

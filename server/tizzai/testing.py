@@ -51,6 +51,7 @@ from pipecat.workers.runner import WorkerRunner
 from tizzai import tutor
 from tizzai.config import FREE_TIER_MODELS, Config
 from tizzai.gemini import gemini_live
+from tizzai.host import SessionHost
 from tizzai.lesson import Lesson
 from tizzai.session import Session
 
@@ -515,6 +516,13 @@ class FakeGeminiLive:
         self.configs: list[LiveConnectConfig] = []
         self.connections: list[_FakeLiveConnection] = []
         self.played = asyncio.Event()  # the last connection has played its steps
+        self._played_each: list[asyncio.Event] = []
+
+    async def connection_played(self, index: int) -> None:
+        """Wait until connection ``index`` has been opened and has played its steps."""
+        while len(self._played_each) <= index:
+            await asyncio.sleep(0.01)
+        await self._played_each[index].wait()
 
     def handles(self) -> list[str | None]:
         """The resumption handle each connection asked for."""
@@ -541,6 +549,7 @@ class FakeGeminiLive:
         steps = self._scripts[index] if index < len(self._scripts) else []
         last = index >= len(self._scripts) - 1
         connection = _FakeLiveConnection(steps, self.played if last else asyncio.Event())
+        self._played_each.append(connection._played)
         self.connections.append(connection)
         if last and not steps:
             self.played.set()
@@ -609,3 +618,70 @@ async def run_offline_live_session(
     finally:
         session.end()
     return OfflineLiveResult(trace_path=session.trace_path, device=device)
+
+
+async def run_offline_voice_switch(
+    lesson: Lesson,
+    gemini: FakeGeminiLive,
+    *,
+    devices: tuple[str, ...],
+    trace_dir: Path,
+    timeout: float = 10.0,
+    settle: float = 0.3,
+) -> OfflineLiveResult:
+    """Run a session of ``lesson`` whose voice moves from device to device, in order.
+
+    Each device takes the voice through the server's real :class:`SessionHost`, as
+    ``host.voice_bot`` does, and gets its own pipeline and Gemini Live service on
+    the shared session. A device takes the voice once the previous device's first
+    connection has played its steps; the session ends once the last connection has.
+    """
+    config = Config(
+        api_key="offline",
+        model=OFFLINE_MODEL,
+        default_lesson=lesson.id,
+        public_lessons=Path(),
+        private_lessons=None,
+        trace_dir=Path(trace_dir),
+    )
+    host = SessionHost(lambda _: Session(lesson, trace_dir=trace_dir, model=config.model))
+    session = host.session
+    outputs: list[HeadlessDevice] = []
+
+    async def voice(device: str) -> None:
+        service = gemini_live(config, session)
+        service._client = gemini.client()  # private Pipecat attribute; pipecat-ai is pinned
+        outputs.append(HeadlessDevice())
+        worker = PipelineWorker(
+            session.pipeline(service, transport_out=outputs[-1]),
+            observers=session.observers(),
+            cancel_on_idle_timeout=False,
+            processor_unusable_policy=ProcessorUnusablePolicy.END,
+        )
+
+        @worker.event_handler("on_pipeline_started")
+        async def _started(worker, frame):
+            await session.start(worker)
+
+        runner = WorkerRunner(handle_sigint=False)
+        await host.take_voice(device, runner)
+        await runner.add_workers(worker)
+        try:
+            await runner.run()
+        finally:
+            host.release_voice(runner)
+
+    voices: list[asyncio.Task] = []
+    try:
+        for device in devices:
+            first_connection = len(gemini.configs)
+            voices.append(asyncio.create_task(voice(device)))
+            if device is not devices[-1]:
+                await asyncio.wait_for(gemini.connection_played(first_connection), timeout)
+                await asyncio.sleep(settle)
+        await asyncio.wait_for(gemini.played.wait(), timeout)
+        await asyncio.sleep(settle)
+    finally:
+        await host.end_session()
+        await asyncio.wait_for(asyncio.gather(*voices, return_exceptions=True), timeout)
+    return OfflineLiveResult(trace_path=session.trace_path, device=outputs[-1])
