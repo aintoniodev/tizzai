@@ -20,6 +20,12 @@ started on the server's monotonic clock, and ``type``. Event types so far:
 - ``interruption``.
 - ``voice_device``: ``device``, the device that now carries the microphone and
   speaker (``None`` when no device does).
+- ``connection_closing``: ``time_left`` (seconds, or null): Gemini Live has said
+  it will close the connection (GoAway).
+- ``reconnection``: ``reason`` (``go_away``, ``connection_lost`` or
+  ``setup_changed``) and ``resumption_handle`` (null when there was none, and
+  Gemini starts a new session seeded from the conversation so far). Written as
+  the new connection opens; the board and the trace carry on across it.
 - ``session_ended``.
 
 The trace never leaves the machine; sessions are written under ``sessions/``,
