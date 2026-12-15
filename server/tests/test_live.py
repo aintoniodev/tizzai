@@ -15,6 +15,7 @@ from pipecat.workers.runner import WorkerRunner
 from tizzai.config import load_config
 from tizzai.gemini import gemini_live
 from tizzai.lesson import load_lesson
+from tizzai.lessons import LessonCatalog
 from tizzai.session import Session
 from tizzai.testing import HeadlessDevice
 from tizzai.trace import read_trace
@@ -31,7 +32,8 @@ def segment_given(trace, shapes) -> bool:
 
 async def test_a_short_real_session_draws_both_shapes_as_the_tutor_names_them():
     config = load_config()
-    lesson = load_lesson(config.lesson_path)
+    catalog = LessonCatalog(config.public_lessons, config.private_lessons)
+    lesson = load_lesson(catalog.path(config.default_lesson))
     session = Session(lesson, trace_dir=config.trace_dir, model=config.model)
     device = HeadlessDevice()
     worker = PipelineWorker(

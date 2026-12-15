@@ -3,6 +3,11 @@
 The configuration names free-tier models only (spec, "Cost"). Gemini 4 Live is
 the default: Pipecat 1.18 supports it by model id, and treats it as supporting
 non-blocking tools. Gemini 3.8 Live is the fallback (set ``TIZZAI_MODEL``).
+
+Public lessons are read from ``lessons/`` in the repository. Private lessons are
+read from ``TIZZAI_PRIVATE_LESSONS``, a folder that must lie outside the
+repository (ADR-0004). ``TIZZAI_LESSON`` names the lesson given when a device
+does not choose one.
 """
 
 import os
@@ -14,7 +19,8 @@ from dotenv import dotenv_values
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
 FREE_TIER_MODELS = ("models/gemini-4-live", "models/gemini-3.8-live")
-DEFAULT_LESSON = REPO_ROOT / "lessons" / "juez-en-dos-trazos.yaml"
+PUBLIC_LESSONS = REPO_ROOT / "lessons"
+DEFAULT_LESSON = "juez-en-dos-trazos"
 
 
 class ConfigError(Exception):
@@ -25,7 +31,9 @@ class ConfigError(Exception):
 class Config:
     api_key: str = field(repr=False)
     model: str
-    lesson_path: Path
+    default_lesson: str
+    public_lessons: Path
+    private_lessons: Path | None
     trace_dir: Path
 
 
@@ -43,6 +51,24 @@ def load_config(env_file: Path | str = REPO_ROOT / ".env") -> Config:
     return Config(
         api_key=api_key,
         model=model,
-        lesson_path=Path(values.get("TIZZAI_LESSON") or DEFAULT_LESSON),
+        default_lesson=values.get("TIZZAI_LESSON") or DEFAULT_LESSON,
+        public_lessons=PUBLIC_LESSONS,
+        private_lessons=_private_lessons(values.get("TIZZAI_PRIVATE_LESSONS")),
         trace_dir=REPO_ROOT / "sessions",
     )
+
+
+def _private_lessons(setting: str | None) -> Path | None:
+    """The private lessons folder: it must exist, and lie outside the repository (ADR-0004)."""
+    if not setting:
+        return None
+    folder = Path(setting).expanduser().resolve()  # follows links, so none can lead back in
+    repo = REPO_ROOT.resolve()
+    if folder == repo or repo in folder.parents:
+        raise ConfigError(
+            f"TIZZAI_PRIVATE_LESSONS ({setting}) points inside the repository; private lessons "
+            "must live in a folder outside the repository (ADR-0004)"
+        )
+    if not folder.is_dir():
+        raise ConfigError(f"TIZZAI_PRIVATE_LESSONS ({setting}) is not a folder")
+    return folder
