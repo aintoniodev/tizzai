@@ -26,3 +26,15 @@ segments:
     hints:
       - Fíjate en lo que entra en el juez y en lo que sale de él.
       - El juez no escribe la respuesta. ¿Qué decide sobre ella?
+    another_way:
+      shapes:
+        - id: sello
+          kind: diamond
+          label: Pasa o no pasa
+          x: 480
+          y: 380
+      script:
+        - say: Piensa en el juez como alguien con un sello en la mano.
+          names: sello
+        - say: Lee la respuesta y le pone «pasa» o «no pasa».
+        - say: Él no escribe nada nuevo. Solo decide.

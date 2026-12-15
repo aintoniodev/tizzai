@@ -55,6 +55,7 @@ class Session:
         self.lesson = lesson
         self.board = Board()
         self.current_segment: Segment | None = None  # none until the tutor enters the first
+        self._misses: dict[str, int] = {}  # missed answers to each segment's check question
         self.trace.record("session_started", lesson=lesson.id, model=model)
         self.context = LLMContext()
 
@@ -81,8 +82,11 @@ class Session:
         """The session pipeline around a speech-to-speech service."""
         s2s.add_extension(BoardRelay(self))
         s2s.register_function(tutor.DRAW_SHAPE, self._draw_shape, cancel_on_interruption=False)
+        for name in (tutor.GO_TO_SEGMENT, tutor.ASK_CHECK_QUESTION):
+            s2s.register_function(name, self._segment_tool, cancel_on_interruption=False)
+        s2s.register_function(tutor.START_RECAP, self._start_recap, cancel_on_interruption=False)
         s2s.register_function(
-            tutor.GO_TO_SEGMENT, self._go_to_segment, cancel_on_interruption=False
+            tutor.ANSWER_MISSED, self._answer_missed, cancel_on_interruption=False
         )
         user, assistant = LLMContextAggregatorPair(self.context)
         processors = [transport_in, user, s2s, transport_out, assistant]
@@ -96,30 +100,72 @@ class Session:
         await worker.queue_frames([LLMRunFrame()])
 
     def end(self) -> None:
-        if self.current_segment:
-            self.trace.record("segment_ended", segment=self.current_segment.id)
-            self.current_segment = None
+        self._end_segment()
         self.trace.record("session_ended")
         self.trace.close()
 
-    def go_to_segment(self, segment_id: str) -> bool:
-        """Move the session to a segment: the current one ends and this one starts."""
+    def _end_segment(self) -> None:
+        if self.current_segment:
+            self.trace.record("segment_ended", segment=self.current_segment.id)
+            self.current_segment = None
+
+    def go_to_segment(self, segment_id: str, *, learner_asked: bool = False) -> bool:
+        """Move the session to a segment: the current one ends and this one starts.
+
+        ``learner_asked`` marks a move the learner asked for, to skip a segment or go
+        back to an earlier one; the trace records it on both marks.
+        """
         segment = next((s for s in self.lesson.segments if s.id == segment_id), None)
         if segment is None:
             return False
         if segment is not self.current_segment:
+            asked = {"learner_asked": True} if learner_asked else {}
             if self.current_segment:
-                self.trace.record("segment_ended", segment=self.current_segment.id)
+                self.trace.record("segment_ended", segment=self.current_segment.id, **asked)
             self.current_segment = segment
-            self.trace.record("segment_started", segment=segment.id)
+            self._misses.pop(segment.id, None)
+            self.trace.record("segment_started", segment=segment.id, **asked)
         return True
+
+    def answer_missed(self, segment_id: str) -> dict:
+        """The learner missed a segment's check question: what the tutor does next.
+
+        The first miss gets the segment's first hint, the second its idea explained
+        another way, and later ones the remaining hints, in order.
+        """
+        segment = next((s for s in self.lesson.segments if s.id == segment_id), None)
+        if segment is None:
+            return {"ok": False, "error": f"no segment {segment_id!r} in this lesson"}
+        misses = self._misses[segment.id] = self._misses.get(segment.id, 0) + 1
+        self.trace.record("answer_missed", segment=segment.id, misses=misses)
+        if misses == 2:
+            self.trace.record("another_way", segment=segment.id)
+            return tutor.another_way(segment)
+        hint_index = 0 if misses == 1 else misses - 2
+        if hint_index >= len(segment.hints):
+            return tutor.no_more_hints()
+        text = segment.hints[hint_index]
+        self.trace.record("hint", segment=segment.id, text=text)
+        return tutor.hint(text)
 
     def apply_tool_call(self, call: FunctionCallFromLLM) -> dict | None:
         """Apply a tutor tool call to the session; return the board operation, if any."""
         arguments = dict(call.arguments)
         self.trace.record("tool_call", name=call.function_name, arguments=arguments)
         if call.function_name == tutor.GO_TO_SEGMENT:
-            self.go_to_segment(str(arguments.get("segment_id")))
+            self.go_to_segment(
+                str(arguments.get("segment_id")),
+                learner_asked=arguments.get("learner_asked") is True,
+            )
+            return None
+        if call.function_name == tutor.START_RECAP:
+            self._end_segment()
+            self.trace.record("recap_started")
+            op = self.board.fit_board()
+            self.trace.record("board_op", op=op)
+            return op
+        if call.function_name == tutor.ASK_CHECK_QUESTION:
+            self.trace.record("check_question", segment=arguments.get("segment_id"))
             return None
         if call.function_name != tutor.DRAW_SHAPE:
             return None
@@ -143,13 +189,23 @@ class Session:
         # first draw call in the live test.
         await params.result_callback(result, properties=FunctionCallResultProperties(run_llm=True))
 
-    async def _go_to_segment(self, params: FunctionCallParams) -> None:
-        # BoardRelay has already moved the session when the call arrived.
+    async def _segment_tool(self, params: FunctionCallParams) -> None:
+        # BoardRelay has already applied the call to the session when it arrived.
         segment_id = params.arguments.get("segment_id")
         if any(s.id == segment_id for s in self.lesson.segments):
             result = {"ok": True}
         else:
             result = {"ok": False, "error": f"no segment {segment_id!r} in this lesson"}
+        await params.result_callback(result, properties=FunctionCallResultProperties(run_llm=True))
+
+    async def _start_recap(self, params: FunctionCallParams) -> None:
+        # BoardRelay has already shown the whole board when the call arrived.
+        await params.result_callback(
+            {"ok": True}, properties=FunctionCallResultProperties(run_llm=True)
+        )
+
+    async def _answer_missed(self, params: FunctionCallParams) -> None:
+        result = self.answer_missed(str(params.arguments.get("segment_id")))
         await params.result_callback(result, properties=FunctionCallResultProperties(run_llm=True))
 
 

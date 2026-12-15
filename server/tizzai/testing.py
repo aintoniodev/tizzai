@@ -15,6 +15,7 @@ from pipecat.frames.frames import (
     DataFrame,
     EndFrame,
     Frame,
+    FunctionCallResultFrame,
     InterruptionFrame,
     LLMContextFrame,
     LLMFullResponseEndFrame,
@@ -64,18 +65,51 @@ def draw(shape_id: str) -> Call:
     return Call(tutor.DRAW_SHAPE, {"shape_id": shape_id})
 
 
+@dataclass(frozen=True)
+class Utterance:
+    """Something the learner says, and what it means for a tutor that follows the lesson.
+
+    ``intent`` stands in for the judgement Gemini Live makes on the learner's words:
+    ``answer`` (an answer that hits the idea, or anything else that lets the lesson go
+    on), ``miss`` (an answer that misses the check question's idea), ``skip`` (skip
+    this segment) or ``go_back`` (to segment ``to``, or else to the one before).
+    """
+
+    text: str
+    intent: str = "answer"
+    to: str | None = None
+
+
+def miss(text: str) -> Utterance:
+    """The learner answers a check question and misses its idea."""
+    return Utterance(text, "miss")
+
+
+def skip(text: str) -> Utterance:
+    """The learner asks to skip the segment the tutor is giving."""
+    return Utterance(text, "skip")
+
+
+def go_back(text: str, to: str | None = None) -> Utterance:
+    """The learner asks to go back to segment ``to``, or else to the one before."""
+    return Utterance(text, "go_back", to)
+
+
 @dataclass
 class ScriptedLearner:
-    """What the learner says, in order; each utterance comes after the tutor's previous reply."""
+    """What the learner says, in order; each utterance comes after the tutor's previous reply.
 
-    says: list[str] = field(default_factory=list)
+    A plain string is an answer that hits the idea.
+    """
+
+    says: list[str | Utterance] = field(default_factory=list)
 
 
 @dataclass
 class LearnerSpeech(DataFrame):
     """Test-only: the learner speaks into the microphone."""
 
-    text: str = ""
+    utterance: Utterance = field(default_factory=lambda: Utterance(""))
 
 
 class FakeTutor(LLMService):
@@ -91,7 +125,9 @@ class FakeTutor(LLMService):
         """A fake that follows the numbered steps of the instructions the session gives it.
 
         It says each ``say`` and ``ask`` step, calls each ``call`` step, and after
-        each ``ask`` waits for the learner before going on.
+        each ``ask`` waits for the learner before going on. When the learner misses
+        a check question it calls the tool for a missed answer and does the steps
+        the result gives it.
         """
         return cls(replies=None, **kwargs)
 
@@ -114,6 +150,11 @@ class FakeTutor(LLMService):
         )
         self._replies = None if replies is None else list(replies)
         self.instructions: str | None = None  # set by the session, as Gemini Live's settings are
+        self._steps: list[Say | Call] | None = None  # the obedient fake's steps
+        self._next_step = 0
+        self._segment: str | None = None
+        self._learner_asked = False  # the next go_to_segment is one the learner asked for
+        self._results: dict[str, asyncio.Future] = {}
         self._reply_task: asyncio.Task | None = None
         self._started = False
         self._calls = 0
@@ -133,10 +174,10 @@ class FakeTutor(LLMService):
                 self._start_reply()
         elif isinstance(frame, LearnerSpeech):
             await self.push_frame(
-                TranscriptionFrame(frame.text, user_id="learner", timestamp=""),
+                TranscriptionFrame(frame.utterance.text, user_id="learner", timestamp=""),
                 FrameDirection.UPSTREAM,
             )
-            self._start_reply()
+            self._start_reply(frame.utterance)
         elif isinstance(frame, InterruptionFrame):
             if self._reply_task:
                 await self.cancel_task(self._reply_task)
@@ -145,18 +186,84 @@ class FakeTutor(LLMService):
         else:
             await self.push_frame(frame, direction)
 
-    def _start_reply(self) -> None:
-        if self._replies is None:
-            self._replies = _steps_of(self.instructions or "")
-        reply = self._replies.pop(0) if self._replies else []
-        self._reply_task = self.create_task(self._play(reply))
+    async def push_frame(self, frame: Frame, direction: FrameDirection = FrameDirection.DOWNSTREAM):
+        # Like Gemini Live, the fake hears the result of each of its tool calls.
+        if isinstance(frame, FunctionCallResultFrame) and direction == FrameDirection.DOWNSTREAM:
+            if waiting := self._results.pop(frame.tool_call_id, None):
+                waiting.set_result(frame.result)
+        await super().push_frame(frame, direction)
 
-    async def _play(self, reply: list[Say | Call]) -> None:
+    def _start_reply(self, utterance: Utterance | None = None) -> None:
+        self._reply_task = self.create_task(self._play(utterance))
+
+    async def _play(self, utterance: Utterance | None) -> None:
         try:
-            await self._play_steps(reply)
+            if self._replies is not None:
+                await self._play_steps(self._replies.pop(0) if self._replies else [])
+            else:
+                await self._obey(utterance)
         finally:
             self._reply_task = None
             self.turns_done.put_nowait(None)
+
+    async def _obey(self, utterance: Utterance | None) -> None:
+        if self._steps is None:
+            self._steps = _steps_in(self.instructions or "")
+        if utterance and utterance.intent == "miss":
+            result = await self._call(tutor.ANSWER_MISSED, {"segment_id": self._segment})
+            await self._play_steps(_steps_in(result.get("steps", "")))
+            return
+        if utterance and utterance.intent in ("skip", "go_back"):
+            self._go_to(self._segment_asked_for(utterance))
+        reply = []
+        while self._next_step < len(self._steps):
+            step = self._steps[self._next_step]
+            self._next_step += 1
+            reply.append(step)
+            if isinstance(step, Ask):
+                break
+        await self._play_steps(reply)
+
+    def _segment_asked_for(self, utterance: Utterance) -> str:
+        order = [
+            step.arguments["segment_id"]
+            for step in self._steps
+            if isinstance(step, Call) and step.name == tutor.GO_TO_SEGMENT
+        ]
+        if utterance.to:
+            return utterance.to
+        here = order.index(self._segment)
+        return order[here + 1] if utterance.intent == "skip" else order[max(here - 1, 0)]
+
+    def _go_to(self, segment_id: str) -> None:
+        """Carry on from the step that begins a segment, as one the learner asked for."""
+        for index, step in enumerate(self._steps):
+            if (
+                isinstance(step, Call)
+                and step.name == tutor.GO_TO_SEGMENT
+                and step.arguments["segment_id"] == segment_id
+            ):
+                self._next_step = index
+                self._learner_asked = True
+                return
+        raise ValueError(f"the instructions never go to segment {segment_id!r}")
+
+    async def _call(self, name: str, arguments: dict):
+        """Call a tool and wait for its result."""
+        self._calls += 1
+        tool_call_id = f"call-{self._calls}"
+        self._results[tool_call_id] = asyncio.get_running_loop().create_future()
+        await self.run_function_calls(
+            [
+                FunctionCallFromLLM(
+                    function_name=name,
+                    tool_call_id=tool_call_id,
+                    arguments=arguments,
+                    context=LLMContext(),
+                )
+            ]
+        )
+        return await self._results[tool_call_id]
 
     async def _play_steps(self, reply: list[Say | Call]) -> None:
         if reply:
@@ -164,13 +271,19 @@ class FakeTutor(LLMService):
             await self.push_frame(TTSStartedFrame())
             for step in reply:
                 if isinstance(step, Call):
+                    arguments = dict(step.arguments)
+                    if step.name == tutor.GO_TO_SEGMENT:
+                        self._segment = arguments["segment_id"]
+                        if self._learner_asked:
+                            arguments["learner_asked"] = True
+                            self._learner_asked = False
                     self._calls += 1
                     await self.run_function_calls(
                         [
                             FunctionCallFromLLM(
                                 function_name=step.name,
                                 tool_call_id=f"call-{self._calls}",
-                                arguments=step.arguments,
+                                arguments=arguments,
                                 context=LLMContext(),
                             )
                         ]
@@ -193,23 +306,29 @@ class FakeTutor(LLMService):
 
 
 _STEP = re.compile(
-    r'^\d+\. (?:call (?P<tool>\w+) with (?P<arg>\w+) "(?P<value>[^"]*)"'
+    r'^\d+\. (?:call (?P<tool>\w+)(?: with (?P<arg>\w+) "(?P<value>[^"]*)")?'
     r'|say: "(?P<say>.*)"|ask: "(?P<ask>.*)")$',
     re.MULTILINE,
 )
 
 
-def _steps_of(instructions: str) -> list[list[Say | Call]]:
-    """The replies an obedient tutor gives: the numbered steps, cut after each "ask"."""
-    replies: list[list[Say | Call]] = [[]]
-    for step in _STEP.finditer(instructions):
+@dataclass(frozen=True)
+class Ask(Say):
+    """The tutor asks a check question, then waits for the learner."""
+
+
+def _steps_in(text: str) -> list[Say | Call]:
+    """The numbered steps in a text of the tutor's: its instructions, or a tool's result."""
+    steps: list[Say | Call] = []
+    for step in _STEP.finditer(text):
         if step["tool"]:
-            replies[-1].append(Call(step["tool"], {step["arg"]: step["value"]}))
+            arguments = {step["arg"]: step["value"]} if step["arg"] else {}
+            steps.append(Call(step["tool"], arguments))
+        elif step["ask"] is not None:
+            steps.append(Ask(step["ask"], 0.05))
         else:
-            replies[-1].append(say(step["say"] or step["ask"]))
-            if step["ask"] is not None:
-                replies.append([])
-    return [reply for reply in replies if reply]
+            steps.append(say(step["say"]))
+    return steps
 
 
 class HeadlessDevice(FrameProcessor):
@@ -266,8 +385,9 @@ async def run_headless_session(
         await asyncio.wait_for(started.wait(), timeout=turn_timeout)
         await session.start(worker)
         await asyncio.wait_for(tutor_service.turns_done.get(), timeout=turn_timeout)
-        for text in learner.says:
-            await worker.queue_frame(LearnerSpeech(text))
+        for said in learner.says:
+            utterance = said if isinstance(said, Utterance) else Utterance(said)
+            await worker.queue_frame(LearnerSpeech(utterance))
             await asyncio.wait_for(tutor_service.turns_done.get(), timeout=turn_timeout)
         await worker.queue_frame(EndFrame())
 

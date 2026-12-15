@@ -23,6 +23,12 @@ segments:
     check_question: Con tus palabras, ¿de dónde sale la respuesta?
     hints:
       - Mira el rectángulo.
+    another_way:
+      shapes:
+        - {id: modelo, kind: diamond, label: Modelo, x: 100, y: 400}
+      script:
+        - say: El modelo escribe la respuesta.
+          names: modelo
   - id: juez
     idea: Un juez lee la respuesta y dice si pasa.
     shapes:
@@ -36,6 +42,12 @@ segments:
     hints:
       - Piensa en lo que entra en el juez.
       - Y en lo que sale de él.
+    another_way:
+      shapes:
+        - {id: sello, kind: rectangle, label: Sello, x: 400, y: 400}
+      script:
+        - say: El juez pone un sello a la respuesta.
+          names: sello
 """
 
 
@@ -61,6 +73,42 @@ def test_a_good_lesson_loads_with_its_file_name_as_its_id(tmp_path):
         "Piensa en lo que entra en el juez.",
         "Y en lo que sale de él.",
     )
+
+
+def test_a_segment_explains_its_idea_another_way_with_new_shapes(tmp_path):
+    lesson = load_lesson(write(tmp_path, GOOD))
+    another_way = lesson.segments[1].another_way
+    assert [s.id for s in another_way.shapes] == ["sello"]
+    assert [line.say for line in another_way.script] == ["El juez pone un sello a la respuesta."]
+    assert lesson.segment_of("sello").id == "juez"
+
+
+def test_a_segment_without_another_way_is_rejected(tmp_path):
+    another_way = GOOD[GOOD.index("    another_way:") : GOOD.index("  - id: juez")]
+    broken = GOOD.replace(another_way, "")
+    assert problems_of(tmp_path, broken) == [
+        "segment 'respuesta' has no another_way to explain its idea again"
+    ]
+
+
+def test_another_way_that_draws_nothing_new_is_rejected(tmp_path):
+    broken = GOOD.replace(
+        "        - {id: sello, kind: rectangle, label: Sello, x: 400, y: 400}\n", ""
+    )
+    assert problems_of(tmp_path, broken) == [
+        "the another_way of segment 'juez' draws no shape",
+        "the another_way of segment 'juez' names shape 'sello', which is not defined",
+    ]
+
+
+def test_the_main_script_cannot_name_a_shape_kept_for_another_way(tmp_path):
+    broken = GOOD.replace(
+        "      - say: Empezamos por la respuesta.\n        names: respuesta\n",
+        "      - say: Empezamos por la respuesta.\n        names: modelo\n",
+    )
+    assert problems_of(tmp_path, broken) == [
+        "segment 'respuesta' names shape 'modelo', which is not defined"
+    ]
 
 
 def test_a_segment_without_a_check_question_is_rejected(tmp_path):

@@ -28,6 +28,10 @@ class Board:
     def add_shape(self, shape: Shape) -> dict:
         return self._append({"op": "add-shape", "shape": asdict(shape)})
 
+    def fit_board(self) -> dict:
+        """Move the view so that the whole board fits on screen."""
+        return self._append({"op": "fit-board"})
+
     def _append(self, op: dict) -> dict:
         message = {"type": BOARD_OP, "seq": len(self.ops) + 1, **op}
         self.ops.append(message)

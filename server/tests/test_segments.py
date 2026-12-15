@@ -28,6 +28,12 @@ segments:
     check_question: ¿De dónde sale la respuesta?
     hints:
       - Mira la caja.
+    another_way:
+      shapes:
+        - {id: modelo, kind: diamond, label: Modelo, x: 100, y: 400}
+      script:
+        - say: El modelo escribe la caja.
+          names: modelo
   - id: juez
     idea: Un juez lee la respuesta y dice si pasa.
     shapes:
@@ -38,6 +44,12 @@ segments:
     check_question: ¿Qué hace el juez?
     hints:
       - Piensa en lo que sale del juez.
+    another_way:
+      shapes:
+        - {id: sello, kind: rectangle, label: Sello, x: 400, y: 400}
+      script:
+        - say: El juez pone un sello.
+          names: sello
 """
 
 
@@ -72,10 +84,10 @@ async def test_each_segment_closes_with_its_check_question_and_waits_for_the_lea
     said = [
         (e["type"], e.get("text")) for e in trace if e["type"] in ("tutor_sentence", "learner_said")
     ]
-    assert said[-2:] == [
-        ("tutor_sentence", "Con tus palabras, ¿qué hace el juez con la respuesta del modelo?"),
-        ("learner_said", "Decide si pasa."),
-    ]
+    question = said.index(
+        ("tutor_sentence", "Con tus palabras, ¿qué hace el juez con la respuesta del modelo?")
+    )
+    assert said[question + 1] == ("learner_said", "Decide si pasa.")
 
 
 async def test_the_trace_records_when_each_segment_starts_and_ends(tmp_path):
@@ -98,15 +110,22 @@ async def test_the_trace_records_when_each_segment_starts_and_ends(tmp_path):
         ("tutor_sentence", None, "Esto es lo que contesta el modelo."),
         ("board_op", None, None),
         ("tutor_sentence", None, "Lo dibujo como una caja."),
+        ("check_question", "respuesta", None),
         ("tutor_sentence", None, "¿De dónde sale la respuesta?"),
         ("learner_said", None, "Del modelo."),
         ("segment_ended", "respuesta", None),
         ("segment_started", "juez", None),
         ("board_op", None, None),
         ("tutor_sentence", None, "Aquí entra el juez."),
+        ("check_question", "juez", None),
         ("tutor_sentence", None, "¿Qué hace el juez?"),
         ("learner_said", None, "Dice si pasa."),
         ("segment_ended", "juez", None),
+        ("recap_started", None, None),
+        ("board_op", None, None),
+        ("tutor_sentence", None, "El modelo da una respuesta."),
+        ("tutor_sentence", None, "Un juez lee la respuesta y dice si pasa."),
+        ("tutor_sentence", None, "Primero la respuesta, y después quién la juzga."),
         ("session_ended", None, None),
     ]
     times = [e["t"] for e in trace]

@@ -20,7 +20,14 @@ export interface AddShape {
   shape: Shape;
 }
 
-export type BoardOp = AddShape;
+/** Move the view so that the whole board fits on screen (the recap). */
+export interface FitBoard {
+  type: "board-op";
+  seq: number;
+  op: "fit-board";
+}
+
+export type BoardOp = AddShape | FitBoard;
 
 export function isBoardOp(message: unknown): message is BoardOp {
   return (

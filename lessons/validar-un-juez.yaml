@@ -22,6 +22,14 @@ segments:
     hints:
       - Sin algo con lo que comparar, ¿cómo sabrías si el juez se equivoca?
       - Piensa en la persona como la referencia que el juez intenta imitar.
+    another_way:
+      shapes:
+        - {id: examen, kind: rectangle, label: Examen corregido, x: 1100, y: 40}
+      script:
+        - say: Piensa en un examen que ya ha corregido un profesor.
+          names: examen
+        - say: Llega un corrector nuevo y corrige el mismo examen.
+        - say: Solo comparando sus notas con las del profesor sabes si acierta.
   - id: tasa-de-verdaderos-positivos
     idea: La tasa de verdaderos positivos es la parte de los casos buenos que el juez también aprueba.
     shapes:
@@ -38,6 +46,14 @@ segments:
     hints:
       - Fíjate en qué casos miramos primero.
       - Solo cuentan los casos que la persona aprobó. ¿Qué preguntamos sobre ellos?
+    another_way:
+      shapes:
+        - {id: diez-buenos, kind: ellipse, label: 8 de 10 buenos aprobados, x: 1100, y: 300}
+      script:
+        - say: Imagina diez casos que la persona aprueba.
+        - say: El juez aprueba ocho de esos diez.
+          names: diez-buenos
+        - say: Su tasa de verdaderos positivos es ocho de cada diez.
   - id: tasa-de-verdaderos-negativos
     idea: La tasa de verdaderos negativos es la parte de los casos malos que el juez también suspende.
     shapes:
@@ -56,6 +72,14 @@ segments:
     hints:
       - Imagina un juez que lo aprueba todo. ¿Qué tasa tendría bien y cuál mal?
       - Una tasa mira los casos buenos y la otra los malos.
+    another_way:
+      shapes:
+        - {id: juez-generoso, kind: ellipse, label: Juez que aprueba todo, x: 1100, y: 540}
+      script:
+        - say: Imagina un juez que lo aprueba todo.
+          names: juez-generoso
+        - say: Con los casos buenos acierta siempre.
+        - say: Con los malos falla siempre, así que su tasa de verdaderos negativos es cero.
   - id: corregir-la-tasa
     idea: Con las dos tasas corriges la tasa de aprobados que da el juez para estimar la real.
     shapes:
@@ -76,3 +100,11 @@ segments:
     hints:
       - Piensa en qué pasa con esa tasa cuando el juez se equivoca.
       - Las dos tasas del juez te dicen cuánto se equivoca. ¿Para qué te sirve saberlo?
+    another_way:
+      shapes:
+        - {id: termometro, kind: rectangle, label: Termómetro que marca de más, x: 1100, y: 780}
+      script:
+        - say: Piensa en un termómetro que siempre marca dos grados de más.
+          names: termometro
+        - say: Si sabes cuánto se equivoca, corriges lo que marca.
+        - say: Con el juez pasa igual, y sus dos tasas te dicen cuánto corregir.

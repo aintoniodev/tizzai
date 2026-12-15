@@ -37,6 +37,12 @@ export function App() {
           // Tutor shapes are not the learner's to undo.
           captureUpdate: CaptureUpdateAction.NEVER,
         });
+      } else if (op.op === "fit-board") {
+        api.scrollToContent(api.getSceneElements(), {
+          fitToViewport: true,
+          viewportZoomFactor: 0.9, // a margin around the board
+          animate: true,
+        });
       }
     },
     [api],

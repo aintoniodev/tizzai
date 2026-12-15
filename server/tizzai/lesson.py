@@ -18,10 +18,18 @@ A lesson file is YAML. Its id is its file name without ``.yaml``::
         check_question: Con tus palabras, …  # closes the segment
         hints:                            # given instead of the answer (at least one)
           - Piensa en …
+        another_way:                      # the idea explained another way, with a new
+          shapes:                         #   drawing, after the second missed answer
+            - {id: sello, kind: rectangle, label: Sello, x: 460, y: 400}
+          script:
+            - say: Imagina que el juez pone un sello …
+              names: sello
 
 :func:`load_lesson` checks the file and refuses a broken lesson with every problem
 it found, so a broken lesson never reaches a session. Shape ids are unique across
 the lesson; a sentence may name a shape of its own segment or of an earlier one.
+The shapes of a segment's ``another_way`` belong to that segment too: its main
+script may not name them, since they are drawn only after a second miss.
 """
 
 import re
@@ -34,7 +42,8 @@ LANGUAGES = ("es", "en")
 SHAPE_KINDS = ("rectangle", "ellipse", "diamond")
 
 _LESSON_FIELDS = ("title", "language", "thread", "segments")
-_SEGMENT_FIELDS = ("id", "idea", "shapes", "script", "check_question", "hints")
+_SEGMENT_FIELDS = ("id", "idea", "shapes", "script", "check_question", "hints", "another_way")
+_ANOTHER_WAY_FIELDS = ("shapes", "script")
 _SHAPE_FIELDS = ("id", "kind", "label", "x", "y")
 _LINE_FIELDS = ("say", "names")
 
@@ -68,6 +77,14 @@ class Line:
 
 
 @dataclass(frozen=True)
+class AnotherWay:
+    """The segment's idea explained another way, with a new drawing, for a learner stuck on it."""
+
+    shapes: tuple[Shape, ...]
+    script: tuple[Line, ...]
+
+
+@dataclass(frozen=True)
 class Segment:
     """One idea of a lesson: what the tutor says, what it draws, and the check question."""
 
@@ -77,9 +94,12 @@ class Segment:
     script: tuple[Line, ...]
     check_question: str
     hints: tuple[str, ...]
+    another_way: AnotherWay
 
     def shape(self, shape_id: str) -> Shape | None:
-        return next((s for s in self.shapes if s.id == shape_id), None)
+        """One of the segment's shapes, its another-way shapes included."""
+        shapes = self.shapes + self.another_way.shapes
+        return next((s for s in shapes if s.id == shape_id), None)
 
 
 @dataclass(frozen=True)
@@ -133,16 +153,26 @@ def load_lesson(path: Path | str) -> Lesson:
             Segment(
                 id=seg["id"],
                 idea=seg["idea"].strip(),
-                shapes=tuple(Shape(**shape) for shape in seg["shapes"]),
-                script=tuple(
-                    Line(say=line["say"].strip(), names=line.get("names")) for line in seg["script"]
-                ),
+                shapes=_shapes(seg["shapes"]),
+                script=_script(seg["script"]),
                 check_question=seg["check_question"].strip(),
                 hints=tuple(hint.strip() for hint in seg["hints"]),
+                another_way=AnotherWay(
+                    shapes=_shapes(seg["another_way"]["shapes"]),
+                    script=_script(seg["another_way"]["script"]),
+                ),
             )
             for seg in raw["segments"]
         ),
     )
+
+
+def _shapes(raw: list) -> tuple[Shape, ...]:
+    return tuple(Shape(**shape) for shape in raw)
+
+
+def _script(raw: list) -> tuple[Line, ...]:
+    return tuple(Line(say=line["say"].strip(), names=line.get("names")) for line in raw)
 
 
 def check_lesson(raw: dict) -> list[str]:
@@ -185,31 +215,46 @@ def check_lesson(raw: dict) -> list[str]:
         elif _sentences(idea) != 1:
             problems.append(f"{name} must state its idea in one sentence")
 
-        shapes = seg.get("shapes")
-        if not isinstance(shapes, list) or not shapes:
-            problems.append(f"{name} draws no shape")
-            shapes = []
-        for shape in shapes:
-            problems += _check_shape(shape, name, defined)
-
-        script = seg.get("script")
-        if not isinstance(script, list) or not script:
-            problems.append(f"{name} has no script")
-            script = []
-        for line in script:
-            if not isinstance(line, dict) or not _text(line.get("say")):
-                problems.append(f"{name} has a script line with nothing to say")
-                continue
-            problems += _unknown_fields(line, _LINE_FIELDS, f"a script line of {name}")
-            names = line.get("names")
-            if names is not None and names not in defined:
-                problems.append(f"{name} names shape {names!r}, which is not defined")
+        problems += _check_drawing(seg, name, defined)
 
         if not _text(seg.get("check_question")):
             problems.append(f"{name} has no check question")
         hints = seg.get("hints")
         if not isinstance(hints, list) or not hints or not all(_text(h) for h in hints):
             problems.append(f"{name} has no hints")
+
+        another_way = seg.get("another_way")
+        if not isinstance(another_way, dict):
+            problems.append(f"{name} has no another_way to explain its idea again")
+        else:
+            where = f"the another_way of {name}"
+            problems += _unknown_fields(another_way, _ANOTHER_WAY_FIELDS, where)
+            problems += _check_drawing(another_way, where, defined)
+    return problems
+
+
+def _check_drawing(raw: dict, name: str, defined: set[str]) -> list[str]:
+    """The problems in what a segment, or its another way, draws and says."""
+    problems = []
+    shapes = raw.get("shapes")
+    if not isinstance(shapes, list) or not shapes:
+        problems.append(f"{name} draws no shape")
+        shapes = []
+    for shape in shapes:
+        problems += _check_shape(shape, name, defined)
+
+    script = raw.get("script")
+    if not isinstance(script, list) or not script:
+        problems.append(f"{name} has no script")
+        script = []
+    for line in script:
+        if not isinstance(line, dict) or not _text(line.get("say")):
+            problems.append(f"{name} has a script line with nothing to say")
+            continue
+        problems += _unknown_fields(line, _LINE_FIELDS, f"a script line of {name}")
+        names = line.get("names")
+        if names is not None and names not in defined:
+            problems.append(f"{name} names shape {names!r}, which is not defined")
     return problems
 
 
