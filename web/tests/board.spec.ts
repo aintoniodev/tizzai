@@ -1,4 +1,6 @@
-import { expect, test } from "@playwright/test";
+import { expect, type Page, test } from "@playwright/test";
+
+type Element = { id: string; type: string; text?: string };
 
 // The board operations the session server sends for the walking-skeleton lesson
 // (server/tests/test_session.py asserts the server side of the same messages).
@@ -15,9 +17,11 @@ const juez = {
   shape: { id: "juez", kind: "ellipse", label: "Juez", x: 460, y: 160 },
 };
 
-async function board(page) {
+async function board(page: Page): Promise<Element[]> {
   return page.evaluate(() =>
-    window.__tizzai!.api.getSceneElements().map((e: any) => ({ id: e.id, type: e.type, text: e.text })),
+    window.__tizzai!.api
+      .getSceneElements()
+      .map((e) => ({ id: e.id, type: e.type, text: "text" in e ? e.text : undefined })),
   );
 }
 
