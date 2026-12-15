@@ -15,6 +15,7 @@ from pipecat.workers.runner import WorkerRunner
 from tizzai.config import load_config
 from tizzai.gemini import gemini_live
 from tizzai.lesson import load_lesson
+from tizzai.lessons import LessonCatalog
 from tizzai.session import Session
 from tizzai.testing import HeadlessDevice
 from tizzai.trace import read_trace
@@ -22,16 +23,26 @@ from tizzai.trace import read_trace
 pytestmark = pytest.mark.live
 
 
+def after_the_opening(trace) -> list[dict]:
+    """The tutor's sentences after the first one, which gives the narrative thread."""
+    return [e for e in trace if e["type"] == "tutor_sentence"][1:]
+
+
 def segment_given(trace, shapes) -> bool:
-    """Every shape is drawn and named by a sentence the tutor said."""
-    drawn = {e["op"]["shape"]["id"] for e in trace if e["type"] == "board_op"}
-    said = " ".join(e["text"].lower() for e in trace if e["type"] == "tutor_sentence")
+    """Every shape is drawn and named by a sentence the tutor said after its opening."""
+    drawn = {e["op"]["shape"]["id"] for e in trace if _adds_shape(e)}
+    said = " ".join(e["text"].lower() for e in after_the_opening(trace))
     return all(s.id in drawn and s.label.lower() in said for s in shapes)
 
 
-async def test_a_short_real_session_draws_both_shapes_as_the_tutor_names_them():
+def _adds_shape(event) -> bool:
+    return event["type"] == "board_op" and event["op"]["op"] == "add-shape"
+
+
+async def test_a_short_real_session_opens_with_the_thread_and_draws_each_shape_as_it_names_it():
     config = load_config()
-    lesson = load_lesson(config.lesson_path)
+    catalog = LessonCatalog(config.public_lessons, config.private_lessons)
+    lesson = load_lesson(catalog.path(config.default_lesson))
     session = Session(lesson, trace_dir=config.trace_dir, model=config.model)
     device = HeadlessDevice()
     worker = PipelineWorker(
@@ -64,10 +75,15 @@ async def test_a_short_real_session_draws_both_shapes_as_the_tutor_names_them():
     for event in trace:
         print(event)
 
-    sentences = [e for e in trace if e["type"] == "tutor_sentence"]
+    opening = next(e for e in trace if e["type"] == "tutor_sentence")
+    assert opening["text"].rstrip(".") == lesson.thread.rstrip("."), (
+        "it did not open with the thread"
+    )
+    sentences = after_the_opening(trace)
     assert segment_given(trace, shapes), "the tutor did not draw and name every shape"
-    drawn = {e["op"]["shape"]["id"]: e["t"] for e in trace if e["type"] == "board_op"}
-    assert [op["shape"]["id"] for op in device.board_ops()] == list(drawn)
+    drawn = {e["op"]["shape"]["id"]: e["t"] for e in trace if _adds_shape(e)}
+    added = [op["shape"]["id"] for op in device.board_ops() if op["op"] == "add-shape"]
+    assert added == list(drawn)
 
     late = []
     for shape in shapes:
@@ -80,7 +96,8 @@ async def test_a_short_real_session_draws_both_shapes_as_the_tutor_names_them():
 async def test_a_real_session_resumes_after_its_connection_drops_mid_segment():
     """Drops the real socket while the tutor speaks; the session must carry on."""
     config = load_config()
-    lesson = load_lesson(config.lesson_path)
+    catalog = LessonCatalog(config.public_lessons, config.private_lessons)
+    lesson = load_lesson(catalog.path(config.default_lesson))
     session = Session(lesson, trace_dir=config.trace_dir, model=config.model)
     service = gemini_live(config, session)
     worker = PipelineWorker(

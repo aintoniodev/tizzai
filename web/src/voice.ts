@@ -4,12 +4,18 @@
 import { PipecatClient } from "@pipecat-ai/client-js";
 import { SmallWebRTCTransport } from "@pipecat-ai/small-webrtc-transport";
 
-export function voiceClient(handlers: {
-  onServerMessage: (data: unknown) => void;
-  onStatus: (status: string) => void;
-}) {
+export function voiceClient(
+  lesson: string,
+  handlers: {
+    onServerMessage: (data: unknown) => void;
+    onStatus: (status: string) => void;
+  },
+) {
   const client = new PipecatClient({
-    transport: new SmallWebRTCTransport({ webrtcRequestParams: { endpoint: "/api/offer" } }),
+    // The offer names the chosen lesson; the server gives that lesson in this session.
+    transport: new SmallWebRTCTransport({
+      webrtcRequestParams: { endpoint: "/api/offer", requestData: { lesson } },
+    }),
     enableMic: true,
     enableCam: false,
     callbacks: {

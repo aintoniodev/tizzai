@@ -1,6 +1,5 @@
 # The walking-skeleton lesson: one segment, two shapes, and the sentences that name them.
-# Ticket #4 owns the full lesson format and its checker.
-id: juez-en-dos-trazos
+# The format is described in server/tizzai/lesson.py; the lesson's id is this file's name.
 title: Un juez en dos trazos
 language: es
 thread: Un juez LLM lee la respuesta de un modelo y dice si pasa o no.
@@ -23,3 +22,7 @@ segments:
         names: respuesta
       - say: Luego, un juez lee esa respuesta y dice si pasa o no.
         names: juez
+    check_question: Con tus palabras, ¿qué hace el juez con la respuesta del modelo?
+    hints:
+      - Fíjate en lo que entra en el juez y en lo que sale de él.
+      - El juez no escribe la respuesta. ¿Qué decide sobre ella?

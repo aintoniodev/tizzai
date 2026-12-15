@@ -8,6 +8,7 @@ as a transcription, and stops its reply on an interruption.
 
 import asyncio
 import contextlib
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 from types import SimpleNamespace
@@ -78,6 +79,34 @@ def draw(shape_id: str) -> Call:
     return Call(tutor.DRAW_SHAPE, {"shape_id": shape_id})
 
 
+def signal(shape_id: str, mark: str = "circle") -> Call:
+    """The tutor puts a signal on a shape."""
+    return Call(tutor.SIGNAL_SHAPE, {"shape_id": shape_id, "mark": mark})
+
+
+def clear_signal() -> Call:
+    """The tutor takes the signal off the board."""
+    return Call(tutor.CLEAR_SIGNAL, {})
+
+
+def cross_out(shape_id: str) -> Call:
+    """The tutor crosses out a shape."""
+    return Call(tutor.CROSS_OUT, {"shape_id": shape_id})
+
+
+def connect(from_id: str, to_id: str, label: str | None = None) -> Call:
+    """The tutor draws an arrow between two shapes."""
+    arguments = {"from_shape_id": from_id, "to_shape_id": to_id}
+    if label:
+        arguments["label"] = label
+    return Call(tutor.CONNECT_SHAPES, arguments)
+
+
+def move_view(shape_id: str) -> Call:
+    """The tutor brings a shape into view."""
+    return Call(tutor.MOVE_VIEW, {"shape_id": shape_id})
+
+
 @dataclass
 class ScriptedLearner:
     """What the learner says, in order; each utterance comes after the tutor's previous reply."""
@@ -100,7 +129,16 @@ class FakeTutor(LLMService):
     each later one when the learner speaks.
     """
 
-    def __init__(self, replies: list[list[Say | Call]], **kwargs) -> None:
+    @classmethod
+    def obedient(cls, **kwargs) -> "FakeTutor":
+        """A fake that follows the numbered steps of the instructions the session gives it.
+
+        It says each ``say`` and ``ask`` step, calls each ``call`` step, and after
+        each ``ask`` waits for the learner before going on.
+        """
+        return cls(replies=None, **kwargs)
+
+    def __init__(self, replies: list[list[Say | Call]] | None, **kwargs) -> None:
         super().__init__(
             settings=LLMSettings(
                 model=FAKE_MODEL,
@@ -117,7 +155,8 @@ class FakeTutor(LLMService):
             ),
             **kwargs,
         )
-        self._replies = list(replies)
+        self._replies = None if replies is None else list(replies)
+        self.instructions: str | None = None  # set by the session, as Gemini Live's settings are
         self._reply_task: asyncio.Task | None = None
         self._started = False
         self._calls = 0
@@ -150,6 +189,8 @@ class FakeTutor(LLMService):
             await self.push_frame(frame, direction)
 
     def _start_reply(self) -> None:
+        if self._replies is None:
+            self._replies = _steps_of(self.instructions or "")
         reply = self._replies.pop(0) if self._replies else []
         self._reply_task = self.create_task(self._play(reply))
 
@@ -194,6 +235,26 @@ class FakeTutor(LLMService):
             await asyncio.sleep(step.seconds / len(chunks))
 
 
+_STEP = re.compile(
+    r'^\d+\. (?:call (?P<tool>\w+) with (?P<arg>\w+) "(?P<value>[^"]*)"'
+    r'|say: "(?P<say>.*)"|ask: "(?P<ask>.*)")$',
+    re.MULTILINE,
+)
+
+
+def _steps_of(instructions: str) -> list[list[Say | Call]]:
+    """The replies an obedient tutor gives: the numbered steps, cut after each "ask"."""
+    replies: list[list[Say | Call]] = [[]]
+    for step in _STEP.finditer(instructions):
+        if step["tool"]:
+            replies[-1].append(Call(step["tool"], {step["arg"]: step["value"]}))
+        else:
+            replies[-1].append(say(step["say"] or step["ask"]))
+            if step["ask"] is not None:
+                replies.append([])
+    return [reply for reply in replies if reply]
+
+
 class HeadlessDevice(FrameProcessor):
     """Stands in for the browser: keeps the RTVI messages the session sends to devices."""
 
@@ -222,15 +283,19 @@ class HeadlessResult:
 
 
 async def run_headless_session(
-    lesson: Lesson,
+    lesson: Lesson | Path,
     tutor_service: FakeTutor,
     learner: ScriptedLearner,
     *,
     trace_dir: Path,
     turn_timeout: float = 10.0,
 ) -> HeadlessResult:
-    """Run one whole session of ``lesson`` and return where its trace is."""
+    """Run one whole session of ``lesson`` (loaded, or its file) and return where its trace is.
+
+    Raises :class:`~tizzai.session.SessionRefused` for a broken lesson file.
+    """
     session = Session(lesson, trace_dir=trace_dir, model=FAKE_MODEL)
+    tutor_service.instructions = session.instructions()
     device = HeadlessDevice()
     pipeline: Pipeline = session.pipeline(tutor_service, transport_out=device)
     worker = PipelineWorker(pipeline, observers=session.observers(), cancel_on_idle_timeout=False)
@@ -309,17 +374,24 @@ def tutor_says(text: str) -> LiveServerMessage:
     )
 
 
-def tutor_draws(shape_id: str) -> LiveServerMessage:
-    """The tutor calls the draw tool for a shape."""
+def tutor_calls(name: str, **arguments) -> LiveServerMessage:
+    """The tutor calls one of its tools."""
+    call_id = f"{name}-{'-'.join(map(str, arguments.values()))}"
     return LiveServerMessage(
         tool_call=LiveServerToolCall(
-            function_calls=[
-                FunctionCall(
-                    id=f"draw-{shape_id}", name=tutor.DRAW_SHAPE, args={"shape_id": shape_id}
-                )
-            ]
+            function_calls=[FunctionCall(id=call_id, name=name, args=arguments)]
         )
     )
+
+
+def tutor_draws(shape_id: str) -> LiveServerMessage:
+    """The tutor calls the draw tool for a shape."""
+    return tutor_calls(tutor.DRAW_SHAPE, shape_id=shape_id)
+
+
+def tutor_enters(segment_id: str) -> LiveServerMessage:
+    """The tutor marks that a segment begins."""
+    return tutor_calls(tutor.GO_TO_SEGMENT, segment_id=segment_id)
 
 
 def turn_complete() -> LiveServerMessage:
@@ -497,7 +569,12 @@ async def run_offline_live_session(
     The session ends once the last connection has played its steps.
     """
     config = Config(
-        api_key="offline", model=OFFLINE_MODEL, lesson_path=Path(), trace_dir=Path(trace_dir)
+        api_key="offline",
+        model=OFFLINE_MODEL,
+        default_lesson=lesson.id,
+        public_lessons=Path(),
+        private_lessons=None,
+        trace_dir=Path(trace_dir),
     )
     session = Session(lesson, trace_dir=trace_dir, model=config.model)
     service = gemini_live(config, session)

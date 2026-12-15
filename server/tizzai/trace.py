@@ -3,13 +3,19 @@
 Each line of the file is one JSON event with ``t``, the seconds since the session
 started on the server's monotonic clock, and ``type``. Event types so far:
 
+- ``session_refused``: ``lesson``, ``problems``. The lesson was broken; nothing follows.
 - ``session_started``: ``lesson``, ``model``.
 - ``tutor_sentence``: ``text`` and ``started_at`` (when its first words arrived).
   Written once the sentence is complete, so ``t`` is when it ended.
 - ``tutor_started_speaking`` / ``tutor_stopped_speaking``: tutor audio started or
   stopped playing out of the output transport.
 - ``tool_call``: ``name``, ``arguments``.
-- ``board_op``: ``op``, the board operation sent to the devices.
+- ``board_op``: ``op``, the board operation sent to the devices (see
+  :mod:`tizzai.board` for the operations).
+- ``tool_refused``: ``name``, ``error``: a tool call the board could not take,
+  such as a signal on a shape not drawn yet. No board operation follows it.
+- ``segment_started`` / ``segment_ended``: ``segment``. A segment starts when the
+  tutor goes to it and ends when it goes to another one, or when the session ends.
 - ``learner_said``: ``text``.
 - ``interruption``.
 - ``connection_closing``: ``time_left`` (seconds, or null): Gemini Live has said

@@ -45,9 +45,21 @@ You need [uv](https://docs.astral.sh/uv/), Node 22 or later, and a free Gemini A
    npm run dev
    ```
 
-4. Open http://localhost:5173 on the laptop, press **Empezar la lección** and allow the microphone. The tutor gives the lesson out loud and draws each shape just before it names it.
+4. Open http://localhost:5173 on the laptop, pick a lesson, press **Empezar la lección** and allow the microphone. The tutor opens with the lesson's narrative thread, then gives each segment out loud, drawing each shape just before it names it and closing with a check question.
 
-The model is Gemini 4 Live (`models/gemini-4-live`). To use Gemini 3.8 Live instead, set `TIZZAI_MODEL=models/gemini-3.8-live` in `.env`. Only these two free-tier Live models are accepted. To give another lesson, set `TIZZAI_LESSON` to its file.
+The model is Gemini 4 Live (`models/gemini-4-live`). To use Gemini 3.8 Live instead, set `TIZZAI_MODEL=models/gemini-3.8-live` in `.env`. Only these two free-tier Live models are accepted.
+
+## Lessons
+
+A lesson is one YAML file; its id is its file name. The format is described at the top of [`server/tizzai/lesson.py`](server/tizzai/lesson.py), and [`lessons/`](lessons/) holds the public ones. Every lesson is checked before a session gives it: each segment states one idea in one sentence, draws at least one shape, and has a check question and hints, and every shape it names is defined. The board lists broken lessons with their problems and will not start them.
+
+Private lessons live in a folder outside the repository (ADR-0004). Point Tizzai at it in `.env`:
+
+```sh
+TIZZAI_PRIVATE_LESSONS=~/tizzai-private-lessons
+```
+
+A folder inside the repository is refused. `TIZZAI_LESSON` names the lesson given when the board does not choose one (default `juez-en-dos-trazos`).
 
 Every session writes its trace, one JSON event per line, to `sessions/`, which git does not track.
 
@@ -59,8 +71,12 @@ Gemini Live closes each connection after about 10 minutes. The server turns on c
 
 ```sh
 uv run pytest            # whole sessions, headless, against a scripted fake voice model; no network
-cd web && npx playwright test   # the board applies board operations (headless Chromium)
+cd web && npx playwright test   # the board draws board operations stroke by stroke (headless Chromium)
 ```
+
+The board tests start Vite on port 5173, or reuse one already running there. Set `TIZZAI_WEB_PORT` to run them on another port.
+
+`tizzai.checks` holds the trace checks. `unsignalled_sentences(read_trace(path))` lists sentences that talk about a shape already on the board but start without a signal on it.
 
 The live tier spends free quota and never runs in CI. Run it by hand:
 

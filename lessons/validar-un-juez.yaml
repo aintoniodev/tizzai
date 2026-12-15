@@ -1,0 +1,78 @@
+# How an LLM judge is validated against human labels. Written in our own words.
+# The format is described in server/tizzai/lesson.py; the lesson's id is this file's name.
+title: Cómo se valida un juez LLM
+language: es
+thread: Un juez LLM solo merece confianza si lo comparas con etiquetas humanas, mides cuánto acierta en cada clase y corriges con eso su tasa de aprobados.
+segments:
+  - id: etiquetas-humanas
+    idea: Para fiarte de un juez, lo comparas con etiquetas que pone una persona sobre los mismos casos.
+    shapes:
+      - {id: casos, kind: rectangle, label: Casos, x: 80, y: 80}
+      - {id: persona, kind: ellipse, label: Persona, x: 380, y: 0}
+      - {id: juez, kind: ellipse, label: Juez, x: 380, y: 180}
+    script:
+      - say: Partimos de un montón de casos reales.
+        names: casos
+      - say: Una persona los lee y marca cada uno como pasa o no pasa.
+        names: persona
+      - say: El juez lee los mismos casos y también decide.
+        names: juez
+      - say: Si los dos coinciden casi siempre, el juez empieza a ser útil.
+    check_question: Con tus palabras, ¿por qué necesitas las etiquetas de una persona para fiarte del juez?
+    hints:
+      - Sin algo con lo que comparar, ¿cómo sabrías si el juez se equivoca?
+      - Piensa en la persona como la referencia que el juez intenta imitar.
+  - id: tasa-de-verdaderos-positivos
+    idea: La tasa de verdaderos positivos es la parte de los casos buenos que el juez también aprueba.
+    shapes:
+      - {id: buenos, kind: rectangle, label: Buenos según la persona, x: 80, y: 340}
+      - {id: tpr, kind: diamond, label: TPR, x: 420, y: 300}
+    script:
+      - say: Mira solo los casos que la persona aprueba.
+        names: buenos
+      - say: De esos, cuenta cuántos aprueba también el juez.
+      - say: Esa fracción es la tasa de verdaderos positivos.
+        names: tpr
+      - say: Si es baja, el juez suspende cosas que están bien.
+    check_question: Explícame qué mide la tasa de verdaderos positivos y sobre qué casos se calcula.
+    hints:
+      - Fíjate en qué casos miramos primero.
+      - Solo cuentan los casos que la persona aprobó. ¿Qué preguntamos sobre ellos?
+  - id: tasa-de-verdaderos-negativos
+    idea: La tasa de verdaderos negativos es la parte de los casos malos que el juez también suspende.
+    shapes:
+      - {id: malos, kind: rectangle, label: Malos según la persona, x: 80, y: 560}
+      - {id: tnr, kind: diamond, label: TNR, x: 420, y: 520}
+    script:
+      - say: Ahora mira los casos que la persona suspende.
+        names: malos
+      - say: De esos, cuenta cuántos suspende también el juez.
+      - say: Esa fracción es la tasa de verdaderos negativos.
+        names: tnr
+      - say: Si es baja, el juez deja pasar cosas que están mal.
+      - say: Hacen falta las dos tasas, porque un juez puede ser bueno en una y malo en la otra.
+        names: tpr
+    check_question: ¿Por qué no basta con medir la tasa de verdaderos positivos?
+    hints:
+      - Imagina un juez que lo aprueba todo. ¿Qué tasa tendría bien y cuál mal?
+      - Una tasa mira los casos buenos y la otra los malos.
+  - id: corregir-la-tasa
+    idea: Con las dos tasas corriges la tasa de aprobados que da el juez para estimar la real.
+    shapes:
+      - {id: observada, kind: rectangle, label: Aprobados según el juez, x: 760, y: 200}
+      - {id: corregida, kind: rectangle, label: Aprobados corregidos, x: 760, y: 440}
+    script:
+      - say: En producción no tienes etiquetas, solo lo que dice el juez.
+        names: observada
+      - say: Esa tasa está sesgada por los errores del juez.
+      - say: Súmale la tasa de verdaderos negativos y réstale uno.
+        names: tnr
+      - say: Divide entre la suma de las dos tasas menos uno.
+        names: tpr
+      - say: El resultado estima la tasa real de aprobados.
+        names: corregida
+      - say: Si las dos tasas suman poco más de uno, el juez apenas distingue y la corrección no sirve.
+    check_question: Con tus palabras, ¿por qué no te quedas con la tasa de aprobados que da el juez tal cual?
+    hints:
+      - Piensa en qué pasa con esa tasa cuando el juez se equivoca.
+      - Las dos tasas del juez te dicen cuánto se equivoca. ¿Para qué te sirve saberlo?

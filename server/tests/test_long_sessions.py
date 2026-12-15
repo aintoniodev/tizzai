@@ -19,6 +19,7 @@ from tizzai.testing import (
     speaks_unasked,
     turn_complete,
     tutor_draws,
+    tutor_enters,
     tutor_says,
 )
 from tizzai.trace import read_trace
@@ -42,6 +43,7 @@ async def test_a_dropped_connection_mid_segment_resumes_and_the_session_carries_
     gemini = FakeGeminiLive(
         [
             resumption_handle("handle-1"),
+            tutor_enters("respuesta-y-juez"),
             tutor_draws("respuesta"),
             tutor_says("Empezamos por la respuesta que da el modelo."),
             pause(),
@@ -59,6 +61,12 @@ async def test_a_dropped_connection_mid_segment_resumes_and_the_session_carries_
     trace = read_trace(session.trace_path)
     [reconnection] = events(trace, "reconnection")
     assert reconnection["reason"] == "connection_lost"
+    # The session stays in the segment it was in: it neither ends nor starts one.
+    assert [(e["type"], e["segment"]) for e in trace if e["type"].startswith("segment_")] == [
+        ("segment_started", "respuesta-y-juez"),
+        ("segment_ended", "respuesta-y-juez"),
+    ]
+    assert events(trace, "segment_ended")[0]["t"] > events(trace, "tutor_sentence")[-1]["t"]
     assert reconnection["resumption_handle"] == "handle-1"
     assert gemini.handles() == [None, "handle-1"]
 
@@ -195,11 +203,12 @@ async def test_planned_reconnections_never_count_as_failures(tmp_path):
     assert gemini.handles() == [None, "handle-1", "handle-2", "handle-3", "handle-4"]
 
 
-async def test_a_tutor_cut_off_is_told_what_is_on_the_board_and_what_is_left_to_draw(tmp_path):
+async def test_a_tutor_cut_off_is_told_its_segment_and_what_is_left_to_draw(tmp_path):
     lesson = load_lesson(LESSON)
     gemini = FakeGeminiLive(
         [
             resumption_handle("handle-1"),
+            tutor_enters("respuesta-y-juez"),
             tutor_draws("respuesta"),
             tutor_says("Empezamos por la respuesta que da el modelo."),
             pause(),
@@ -211,6 +220,7 @@ async def test_a_tutor_cut_off_is_told_what_is_on_the_board_and_what_is_left_to_
     await run_offline_live_session(lesson, gemini, trace_dir=tmp_path)
 
     [note] = gemini.notes()[1]
+    assert 'segment "respuesta-y-juez"' in note
     assert 'do not draw them again: "respuesta".' in note
     assert 'shape_id "juez" just before' in note
     assert 'shape_id "respuesta"' not in note
