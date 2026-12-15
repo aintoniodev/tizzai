@@ -38,6 +38,8 @@ from pipecat.frames.frames import (
     TranscriptionFrame,
     TTSStoppedFrame,
     TTSTextFrame,
+    VADUserStartedSpeakingFrame,
+    VADUserStoppedSpeakingFrame,
 )
 from pipecat.observers.base_observer import BaseObserver, FramePushed
 from pipecat.processors.frame_processor import FrameDirection
@@ -100,14 +102,20 @@ class TraceObserver(BaseObserver):
             self._add_words(frame.text, joined=frame.includes_inter_frame_spaces)
         elif isinstance(frame, (TTSStoppedFrame, LLMFullResponseEndFrame)):
             self._end_sentence()
-        elif isinstance(frame, InterruptionFrame):
-            self._end_sentence()
-            self._trace.record("interruption")
         elif isinstance(frame, TranscriptionFrame):
             self._trace.record("learner_said", text=frame.text)
         elif data.direction == FrameDirection.UPSTREAM:
-            # The output transport pushes its speaking frames both ways; keep one.
+            # Interruptions and speaking frames are pushed both ways; keep one.
             return
+        elif isinstance(frame, InterruptionFrame):
+            self._end_sentence()
+            self._trace.record("interruption")
+        elif isinstance(frame, VADUserStartedSpeakingFrame):
+            now = self._trace.now()
+            self._trace.record("learner_started_speaking", onset=round(now - frame.start_secs, 6))
+        elif isinstance(frame, VADUserStoppedSpeakingFrame):
+            now = self._trace.now()
+            self._trace.record("learner_stopped_speaking", end=round(now - frame.stop_secs, 6))
         elif isinstance(frame, BotStartedSpeakingFrame):
             self._trace.record("tutor_started_speaking")
         elif isinstance(frame, BotStoppedSpeakingFrame):

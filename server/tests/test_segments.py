@@ -40,6 +40,14 @@ segments:
       - Piensa en lo que sale del juez.
 """
 
+# When the tutor's voice and the learner's voice start and stop.
+SPEAKING = (
+    "tutor_started_speaking",
+    "tutor_stopped_speaking",
+    "learner_started_speaking",
+    "learner_stopped_speaking",
+)
+
 
 def sentences(trace):
     return [e for e in trace if e["type"] == "tutor_sentence"]
@@ -89,7 +97,9 @@ async def test_the_trace_records_when_each_segment_starts_and_ends(tmp_path):
 
     trace = read_trace(session.trace_path)
     marks = [
-        (e["type"], e.get("segment"), e.get("text")) for e in trace if e["type"] != "tool_call"
+        (e["type"], e.get("segment"), e.get("text"))
+        for e in trace
+        if e["type"] not in ("tool_call", *SPEAKING)
     ]
     assert marks == [
         ("session_started", None, None),

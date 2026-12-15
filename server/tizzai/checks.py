@@ -67,3 +67,100 @@ def _plain(text: str) -> str:
     decomposed = unicodedata.normalize("NFKD", text.casefold())
     without_accents = "".join(c for c in decomposed if not unicodedata.combining(c))
     return " ".join(re.findall(r"\w+", without_accents))
+
+
+@dataclass(frozen=True)
+class Interruption:
+    """One interruption, timed on the server's clock (seconds since the session started).
+
+    - ``learner_started``: when the learner started speaking, the ``onset`` of the
+      ``learner_started_speaking`` event that led to the interruption.
+    - ``voice_stopped``: when the tutor's voice stopped, the first
+      ``tutor_stopped_speaking`` after that.
+    - ``learner_stopped``: when the learner stopped speaking, the ``end`` of the
+      next ``learner_stopped_speaking``.
+    - ``answer_started``: when the answer started, the first
+      ``tutor_started_speaking`` after the learner stopped.
+    - ``segment``: the segment the interruption cut; ``resumed_segment``: the
+      segment at the end of the tutor's answering turn (its next
+      ``tutor_stopped_speaking``, or the end of the session).
+
+    A time is None when the trace never shows it.
+    """
+
+    at: float
+    learner_started: float
+    voice_stopped: float | None
+    learner_stopped: float | None
+    answer_started: float | None
+    segment: str | None
+    resumed_segment: str | None
+
+    @property
+    def stop_latency(self) -> float | None:
+        """From the learner starting to speak to the tutor's voice stopping."""
+        if self.voice_stopped is None:
+            return None
+        return self.voice_stopped - self.learner_started
+
+    @property
+    def answer_latency(self) -> float | None:
+        """From the learner stopping to the tutor's answer starting."""
+        if self.answer_started is None or self.learner_stopped is None:
+            return None
+        return self.answer_started - self.learner_stopped
+
+
+def interruptions(trace: list[dict]) -> list[Interruption]:
+    """Every time the learner cut the tutor off by speaking, with how fast the tutor reacted.
+
+    An interruption is an ``interruption`` event caused by the learner (not by a
+    pause). It belongs to the last ``learner_started_speaking`` before it.
+    """
+    found = []
+    segment: str | None = None
+    segments: list[str | None] = []  # the segment current at each event
+    for event in trace:
+        if event["type"] == "segment_started":
+            segment = event["segment"]
+        elif event["type"] == "segment_ended":
+            segment = None
+        segments.append(segment)
+
+    def first(kind: str, after: int) -> int | None:
+        return next((i for i in range(after + 1, len(trace)) if trace[i]["type"] == kind), None)
+
+    for i, event in enumerate(trace):
+        if event["type"] != "interruption" or event.get("cause", "learner") != "learner":
+            continue
+        started = next(
+            (j for j in range(i, -1, -1) if trace[j]["type"] == "learner_started_speaking"), None
+        )
+        if started is None:
+            continue
+        onset = trace[started]["onset"]
+        stopped_voice = next(
+            (
+                j
+                for j in range(started, len(trace))
+                if trace[j]["type"] == "tutor_stopped_speaking" and trace[j]["t"] >= onset
+            ),
+            None,
+        )
+        learner_stopped = first("learner_stopped_speaking", started)
+        answer = first("tutor_started_speaking", learner_stopped) if learner_stopped else None
+        answer_end = first("tutor_stopped_speaking", answer) if answer is not None else None
+        found.append(
+            Interruption(
+                at=event["t"],
+                learner_started=onset,
+                voice_stopped=trace[stopped_voice]["t"] if stopped_voice is not None else None,
+                learner_stopped=trace[learner_stopped]["end"] if learner_stopped else None,
+                answer_started=trace[answer]["t"] if answer is not None else None,
+                segment=segments[i],
+                resumed_segment=segments[answer_end if answer_end is not None else -1]
+                if answer is not None
+                else None,
+            )
+        )
+    return found

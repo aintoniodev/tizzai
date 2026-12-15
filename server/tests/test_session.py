@@ -13,6 +13,14 @@ from tizzai.trace import read_trace
 
 LESSON = Path(__file__).parents[2] / "lessons" / "juez-en-dos-trazos.yaml"
 
+# When the tutor's voice and the learner's voice start and stop.
+SPEAKING = (
+    "tutor_started_speaking",
+    "tutor_stopped_speaking",
+    "learner_started_speaking",
+    "learner_stopped_speaking",
+)
+
 
 def drawn_at(trace, shape_id):
     for event in trace:
@@ -119,7 +127,9 @@ async def test_the_trace_holds_the_whole_session_in_order(tmp_path):
 
     trace = read_trace(session.trace_path)
     assert session.trace_path.parent == tmp_path
-    assert [(e["type"], e.get("text")) for e in trace if e["type"] != "tool_call"] == [
+    assert [
+        (e["type"], e.get("text")) for e in trace if e["type"] not in ("tool_call", *SPEAKING)
+    ] == [
         ("session_started", None),
         ("board_op", None),
         ("tutor_sentence", "Esta es la respuesta."),

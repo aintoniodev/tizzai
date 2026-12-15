@@ -9,15 +9,20 @@ headless in tests (:mod:`tizzai.testing`, a scripted fake speech-to-speech servi
 from collections.abc import Sequence
 from pathlib import Path
 
+from pipecat.audio.vad.vad_analyzer import VADAnalyzer
 from pipecat.frames.frames import FunctionCallFromLLM, FunctionCallResultProperties, LLMRunFrame
 from pipecat.pipeline.pipeline import Pipeline
 from pipecat.pipeline.worker import PipelineWorker
 from pipecat.processors.aggregators.llm_context import LLMContext
-from pipecat.processors.aggregators.llm_response_universal import LLMContextAggregatorPair
+from pipecat.processors.aggregators.llm_response_universal import (
+    LLMContextAggregatorPair,
+    LLMUserAggregatorParams,
+)
 from pipecat.processors.frame_processor import FrameProcessor
 from pipecat.processors.frameworks.rtvi import RTVIServerMessageFrame
 from pipecat.services.base_llm_extension import BaseLLMExtension
 from pipecat.services.llm_service import FunctionCallParams, LLMService
+from pipecat.turns.user_turn_strategies import ExternalUserTurnStrategies
 
 from tizzai import tutor
 from tizzai.board import Board, BoardError
@@ -79,12 +84,25 @@ class Session:
         *,
         transport_in: FrameProcessor | None = None,
         transport_out: FrameProcessor | None = None,
+        vad: VADAnalyzer | None = None,
     ) -> Pipeline:
-        """The session pipeline around a speech-to-speech service."""
+        """The session pipeline around a speech-to-speech service.
+
+        ``vad`` detects locally when the learner starts and stops speaking, for the
+        trace only. The speech-to-speech service decides the turns: it is what
+        cancels the tutor's reply when the learner interrupts (Gemini Live's own
+        voice detection), so the local detection never interrupts.
+        """
         s2s.add_extension(BoardRelay(self))
         for name in (*tutor.BOARD_TOOLS, tutor.GO_TO_SEGMENT):
             s2s.register_function(name, self._tool_result, cancel_on_interruption=False)
-        user, assistant = LLMContextAggregatorPair(self.context)
+        user, assistant = LLMContextAggregatorPair(
+            self.context,
+            user_params=LLMUserAggregatorParams(
+                vad_analyzer=vad,
+                user_turn_strategies=ExternalUserTurnStrategies(enable_interruptions=False),
+            ),
+        )
         processors = [transport_in, user, s2s, transport_out, assistant]
         return Pipeline([p for p in processors if p is not None])
 
