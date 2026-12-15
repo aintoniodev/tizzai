@@ -53,6 +53,14 @@ The model is Gemini 4 Live (`models/gemini-4-live`). To use Gemini 3.8 Live inst
 
 A lesson is one YAML file; its id is its file name. The format is described at the top of [`server/tizzai/lesson.py`](server/tizzai/lesson.py), and [`lessons/`](lessons/) holds the public ones. Every lesson is checked before a session gives it: each segment states one idea in one sentence, draws at least one shape, and has a check question and hints, and every shape it names is defined. The board lists broken lessons with their problems and will not start them.
 
+To prepare a lesson, ask Claude Code for one ("prepara una lección sobre …", with the topic and its sources): the project skill [`prepare-lesson`](.agents/skills/prepare-lesson/SKILL.md) writes it in our own words, lists its sources and checks it. To check a lesson by hand:
+
+```sh
+uv run tizzai-check lessons/validar-un-juez.yaml      # also requires sources, and every shape named
+uv run tizzai-check --private ~/tizzai-private-lessons/mi-leccion.yaml   # refuses a path inside the repo
+uv run tizzai-check --private-folder                  # prints the private lessons folder
+```
+
 Private lessons live in a folder outside the repository (ADR-0004). Point Tizzai at it in `.env`:
 
 ```sh
