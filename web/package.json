@@ -13,6 +13,7 @@
     "@excalidraw/excalidraw": "0.18.1",
     "@pipecat-ai/client-js": "1.19.0",
     "@pipecat-ai/small-webrtc-transport": "1.12.0",
+    "@pipecat-ai/websocket-transport": "1.9.0",
     "react": "19.3.1",
     "react-dom": "19.3.1"
   },
