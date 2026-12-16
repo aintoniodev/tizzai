@@ -37,7 +37,8 @@ late one in its snapshot, and the tutor is told what it marks
     {"type": "annotate", "element": <Excalidraw element>}   # a new or changed mark
     {"type": "erase", "id": "<mark id>"}
 
-A mark the board cannot take, or one sent while no lesson is on, is dropped.
+A mark the board cannot take is dropped, and so is a button or a mark sent while
+no lesson is on: it opens none.
 """
 
 import asyncio
@@ -61,7 +62,7 @@ from tizzai.lesson import LessonError
 from tizzai.session import BUTTONS, Session, SessionRefused
 
 VOICE_DEVICE = "voice-device"
-EMPTY_BOARD = {"type": BOARD_SNAPSHOT, "seq": 0, "ops": []}
+EMPTY_BOARD = {"type": BOARD_SNAPSHOT, "session": None, "seq": 0, "ops": []}
 
 transport_params = {
     "webrtc": lambda: TransportParams(audio_in_enabled=True, audio_out_enabled=True),
@@ -101,6 +102,8 @@ class SessionHost:
         self._links: set[DeviceLink] = set()
         self.voice_device: str | None = None
         self._voice_runner: WorkerRunner | None = None
+        # One lesson start at a time: ending a session awaits its voice hanging up.
+        self._starting = asyncio.Lock()
 
     @property
     def session(self) -> Session:
@@ -116,14 +119,15 @@ class SessionHost:
         Another lesson replaces a running session only once the learner confirmed it:
         without ``confirm``, raises SessionRunning and nothing changes.
         """
-        if self._session is not None and self._session.lesson.id == lesson:
-            return self._session
-        if self._session is not None and not confirm:
-            raise SessionRunning(self._session.lesson.id)
-        session = self._new_session(lesson)  # refused before the current session ends
-        await self.end_session()
-        self._open(session)
-        return session
+        async with self._starting:
+            if self._session is not None and self._session.lesson.id == lesson:
+                return self._session
+            if self._session is not None and not confirm:
+                raise SessionRunning(self._session.lesson.id)
+            session = self._new_session(lesson)  # refused before the current session ends
+            await self.end_session()
+            self._open(session)
+            return session
 
     def _open(self, session: Session) -> None:
         self._session = session
@@ -153,6 +157,10 @@ class SessionHost:
         if previous is not None:
             await previous.cancel()
 
+    def has_voice(self, runner: WorkerRunner) -> bool:
+        """Whether ``runner`` is the voice connection of the running session."""
+        return self._voice_runner is runner
+
     def release_voice(self, runner: WorkerRunner) -> None:
         """A voice connection ended; if it still had the voice, nobody has it now."""
         if self._voice_runner is runner:
@@ -161,14 +169,13 @@ class SessionHost:
 
     async def receive(self, device: str, message: object) -> None:
         """A message from a device's board link: a button pressed, or a learner's mark."""
-        if isinstance(message, dict) and message.get("type") in BUTTONS:
-            await self.session.press(message["type"])
-            return
         session = self._session
         if session is None or not isinstance(message, dict):
             return
         try:
-            if message.get("type") == "annotate":
+            if message.get("type") in BUTTONS:
+                await session.press(message["type"])
+            elif message.get("type") == "annotate":
                 await session.annotate(message.get("element"), device=device)  # type: ignore[arg-type]
             elif message.get("type") == "erase":
                 await session.erase(str(message.get("id")), device=device)
@@ -267,15 +274,16 @@ def voice_bot(
         # The device posts its offer to /api/offer?session_id=<device id>: the
         # runner passes that query parameter on, and drops the offer's requestData.
         device = runner_args.session_id or "unknown"
+        transport = await create_transport(runner_args, transport_params)
+        # The session is taken after the last await before take_voice: a lesson
+        # switch while the connection was set up gives it the new session.
         try:
             session = host.session
         except (LessonError, SessionRefused) as error:
             # No lesson was chosen and the default one cannot be given.
             logger.error(f"Session refused: {error}")
-            if connection := getattr(runner_args, "webrtc_connection", None):
-                await connection.disconnect()
+            await _hang_up(runner_args)
             return
-        transport = await create_transport(runner_args, transport_params)
         pipeline = session.pipeline(
             speech_to_speech(session),
             transport_in=transport.input(),
@@ -302,6 +310,10 @@ def voice_bot(
             await runner.cancel()
 
         await host.take_voice(device, runner)
+        if not host.has_voice(runner):
+            # The session ended, or another device took the voice, while this one took it.
+            await _hang_up(runner_args)
+            return
         await runner.add_workers(worker)
         try:
             await runner.run()
@@ -310,6 +322,11 @@ def voice_bot(
             host.release_voice(runner)
 
     return bot
+
+
+async def _hang_up(runner_args: RunnerArguments) -> None:
+    if connection := getattr(runner_args, "webrtc_connection", None):
+        await connection.disconnect()
 
 
 def serve(

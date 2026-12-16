@@ -104,7 +104,8 @@ export interface Unfreeze {
   op: "unfreeze";
 }
 
-export type BoardOp =
+/** Every operation names the session it belongs to (tests may leave it out). */
+export type BoardOp = (
   | AddShape
   | Signal
   | ClearSignal
@@ -115,11 +116,14 @@ export type BoardOp =
   | AnnotationAdded
   | AnnotationRemoved
   | Freeze
-  | Unfreeze;
+  | Unfreeze
+) & { session?: string };
 
 /** The board so far: its operations in order. Applying them rebuilds the board. */
 export interface BoardSnapshot {
   type: "board-snapshot";
+  /** The session the board belongs to; null when no session runs. */
+  session?: string | null;
   seq: number;
   ops: BoardOp[];
 }
@@ -253,15 +257,20 @@ function byTutor(elements: readonly ExcalidrawElement[]): ExcalidrawElement[] {
 /**
  * Applies board operations in sequence order, each once, whatever channel brings them.
  * An operation that arrives early waits for the ones before it.
+ *
+ * Each session numbers its operations from 1, so an operation of another session
+ * than the board's (one still on its way after a lesson switch) is dropped.
  */
 export class BoardSequence {
   seq = 0;
+  private session: string | null | undefined = undefined; // undefined: no snapshot yet
   private early = new Map<number, BoardOp>();
 
   /** Resets to a snapshot; returns the operations to apply from the empty board. */
   reset(snapshot: BoardSnapshot): BoardOp[] {
     this.seq = 0;
-    for (const s of [...this.early.keys()]) if (s <= snapshot.seq) this.early.delete(s);
+    this.session = snapshot.session;
+    for (const [s, op] of [...this.early]) if (s <= snapshot.seq || !this.ours(op)) this.early.delete(s);
     const ready: BoardOp[] = [];
     for (const op of snapshot.ops) {
       if (op.seq !== this.seq + 1) continue;
@@ -274,8 +283,14 @@ export class BoardSequence {
   /** Takes one operation in; returns the operations now ready to apply, in order. */
   receive(op: BoardOp): BoardOp[] {
     if (op.seq <= this.seq) return []; // already applied
+    // Before the session's snapshot, an operation waits: the snapshot says whose it is.
+    if (this.session && !this.ours(op)) return [];
     this.early.set(op.seq, op);
     return this.drain();
+  }
+
+  private ours(op: BoardOp): boolean {
+    return op.session === undefined || op.session === this.session;
   }
 
   private drain(): BoardOp[] {

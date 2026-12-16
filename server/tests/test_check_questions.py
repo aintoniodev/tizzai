@@ -246,5 +246,10 @@ async def test_the_recap_shows_the_whole_board_and_ties_the_ideas_together(tmp_p
     ]
     recap = next(e for e in trace if e["type"] == "recap_started")
     fit = next(e for e in trace if e["type"] == "board_op" and e["t"] >= recap["t"])
-    assert fit["op"] == {"type": "board-op", "seq": 4, "op": "fit-board"}
+    assert fit["op"] == {
+        "type": "board-op",
+        "session": session.trace_path.stem,
+        "seq": 4,
+        "op": "fit-board",
+    }
     assert session.device.board_ops()[-1] == fit["op"]

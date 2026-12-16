@@ -28,13 +28,19 @@ The other operations, with the fields they carry besides ``type`` and ``seq``:
 - ``unfreeze``: the board animates again.
 
 Operations that name a shape need it on the board already; the server refuses
-the others (:class:`BoardError`), and so it refuses a mark it cannot read or
-whose id is the tutor's.
+the others (:class:`BoardError`), and so it refuses a mark it cannot read,
+whose id is the tutor's (a shape of the lesson or an arrow, drawn yet or not),
+or that reaches more than ``MAX_COORDINATE`` from the origin.
 
 A device that connects or reconnects first gets a snapshot, then the live
 operations (see :mod:`tizzai.host`)::
 
     {"type": "board-snapshot", "seq": 2, "ops": [<board-op 1>, <board-op 2>]}
+
+A session's board names it: ``session`` (the session's id) is in its snapshot and
+in every operation, and ``null`` in the empty board's snapshot when no session runs.
+Every session numbers its operations from 1, so after a lesson switch a device
+drops an operation of the old session still on its way.
 
 The snapshot is the operations applied so far, in order: a device rebuilds the
 board by applying them, without animation, then applies live operations from
@@ -46,7 +52,7 @@ also gets them as RTVI server messages; devices apply each ``seq`` once.
 """
 
 import math
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import asdict
 
 from tizzai.annotation import KINDS as ANNOTATION_KINDS
@@ -65,6 +71,9 @@ LEARNER = "learner"
 LEARNER_COLOR = "#1971c2"
 _TUTOR_PREFIXES = ("cross:", "signal:")
 _MAX_POINTS = 10_000
+# How far from the origin a mark may reach, in scene pixels: far beyond any board,
+# and small enough that perceiving the mark stays cheap.
+MAX_COORDINATE = 100_000.0
 
 
 class BoardError(ValueError):
@@ -74,7 +83,11 @@ class BoardError(ValueError):
 class Board:
     """The server's copy of the board: the operations applied so far, in order."""
 
-    def __init__(self) -> None:
+    def __init__(self, session: str | None = None, tutor_ids: Iterable[str] = ()) -> None:
+        """``tutor_ids`` are the ids the tutor may draw later (the lesson's shapes):
+        a learner mark cannot take one, or the board would hold two elements with it."""
+        self.session = session
+        self._reserved = set(tutor_ids)
         self.ops: list[dict] = []
         self.shapes: dict[str, Shape] = {}
         self.crossed_out: set[str] = set()
@@ -88,7 +101,7 @@ class Board:
         return len(self.ops)
 
     def snapshot(self) -> dict:
-        return {"type": BOARD_SNAPSHOT, "seq": self.seq, "ops": list(self.ops)}
+        return {"type": BOARD_SNAPSHOT, **self._of(), "seq": self.seq, "ops": list(self.ops)}
 
     def listen(self, listener: Callable[[dict], None]) -> None:
         """Call ``listener`` with each operation from now on, as it is applied."""
@@ -164,7 +177,7 @@ class Board:
         return self._append({"op": "annotation-removed", "id": annotation_id})
 
     def _tutor_ids(self) -> set[str]:
-        return set(self.shapes) | self.arrows
+        return set(self.shapes) | self.arrows | self._reserved
 
     @property
     def frozen(self) -> str | None:
@@ -187,12 +200,15 @@ class Board:
             raise BoardError("the board is not frozen")
         return self._append({"op": "unfreeze"})
 
+    def _of(self) -> dict:
+        return {"session": self.session} if self.session is not None else {}
+
     def _require_shape(self, shape_id: str) -> None:
         if shape_id not in self.shapes:
             raise BoardError(f"shape {shape_id!r} is not on the board")
 
     def _append(self, op: dict) -> dict:
-        message = {"type": BOARD_OP, "seq": self.seq + 1, **op}
+        message = {"type": BOARD_OP, **self._of(), "seq": self.seq + 1, **op}
         self.ops.append(message)
         for listener in self._listeners:
             listener(message)
@@ -206,13 +222,16 @@ def _learner_mark(element: object, tutor_ids: set[str]) -> dict:
     mark_id = element.get("id")
     if not isinstance(mark_id, str) or not mark_id or len(mark_id) > 100:
         raise BoardError("a learner mark needs an id")
-    if mark_id in tutor_ids or mark_id.startswith(_TUTOR_PREFIXES):
+    # An arrow's id is "<from>-><to>", whether the tutor has drawn it yet or not.
+    if mark_id in tutor_ids or mark_id.startswith(_TUTOR_PREFIXES) or "->" in mark_id:
         raise BoardError(f"{mark_id!r} is the tutor's, not a learner mark")
     if element.get("type") not in ANNOTATION_KINDS:
         raise BoardError(f"a learner mark cannot be a {element.get('type')!r}")
     for key in ("x", "y", "width", "height"):
         if not _number(element.get(key, 0)):
             raise BoardError(f"a learner mark's {key} must be a number")
+        if abs(element.get(key, 0)) > MAX_COORDINATE:
+            raise BoardError(f"a learner mark's {key} is off the board")
     if element["type"] in LINEAR:
         points = element.get("points")
         if (
@@ -221,6 +240,12 @@ def _learner_mark(element: object, tutor_ids: set[str]) -> dict:
             or not all(isinstance(p, list) and len(p) == 2 and all(map(_number, p)) for p in points)
         ):
             raise BoardError("a learner stroke needs its points")
+        if any(
+            abs(element.get(k, 0) + v) > MAX_COORDINATE
+            for p in points
+            for k, v in zip("xy", p, strict=True)
+        ):
+            raise BoardError("a learner stroke reaches off the board")
     if element["type"] == "text" and not isinstance(element.get("text", ""), str):
         raise BoardError("a learner text needs its text")
     # A text the learner typed into a tutor shape stays where it is, unbound.
