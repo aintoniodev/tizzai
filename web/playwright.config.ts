@@ -28,7 +28,9 @@ export default defineConfig({
     },
     {
       command: `npx vite --port ${BOARD} --strictPort`,
-      env: { TIZZAI_SERVER: `http://localhost:${SERVER}` },
+      // The voice stays on WebRTC unless a test asks for another transport (?voice=):
+      // under CPU load, "auto" could move a slow WebRTC connection to the WebSocket.
+      env: { TIZZAI_SERVER: `http://localhost:${SERVER}`, VITE_TIZZAI_VOICE: "webrtc" },
       url: `http://localhost:${BOARD}`,
       reuseExistingServer: false,
     },
