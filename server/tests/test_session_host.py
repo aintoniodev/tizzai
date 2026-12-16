@@ -12,6 +12,7 @@ from tizzai.host import SessionHost, add_board_routes
 from tizzai.lessons import LessonCatalog
 from tizzai.session import Session
 from tizzai.testing import FAKE_MODEL
+from tizzai.trace import read_trace
 
 PUBLIC = Path(__file__).parents[2] / "lessons"
 
@@ -44,7 +45,7 @@ def test_a_lesson_that_does_not_exist_is_refused_and_the_session_goes_on(tmp_pat
     client, host = server(tmp_path)
     client.post("/api/session", json={"lesson": "validar-un-juez"})
 
-    response = client.post("/api/session", json={"lesson": "no-existe"})
+    response = client.post("/api/session", json={"lesson": "no-existe", "confirm": True})
 
     assert response.status_code == 422
     assert response.json()["problems"] == ["there is no lesson 'no-existe'"]
@@ -75,19 +76,89 @@ def test_choosing_the_lesson_already_given_keeps_the_session(tmp_path):
     assert host.session.current_segment is session.lesson.segments[1]
 
 
-def test_choosing_another_lesson_gives_every_device_an_empty_board(tmp_path):
+def test_choosing_another_lesson_while_a_session_runs_is_refused_unless_confirmed(tmp_path):
     client, host = server(tmp_path)
     client.post("/api/session", json={"lesson": "juez-en-dos-trazos"})
-    lesson = host.session.lesson
-    host.session.board.add_shape(lesson.segments[0].shapes[0])
+    session = host.session
+    session.board.add_shape(session.lesson.segments[0].shapes[0])
 
     with client.websocket_connect("/api/board?device=ipad") as ipad:
         assert ipad.receive_json()["seq"] == 1
         ipad.receive_json()  # who has the voice
+        assert ipad.receive_json() == {"type": "lesson", "lesson": "juez-en-dos-trazos"}
 
-        client.post("/api/session", json={"lesson": "validar-un-juez"})
+        response = client.post("/api/session", json={"lesson": "validar-un-juez"})
 
-        assert ipad.receive_json() == {"type": "board-snapshot", "seq": 0, "ops": []}
+        assert response.status_code == 409
+        assert response.json() == {"running": "juez-en-dos-trazos"}
+        # Nothing changed: the same session, and the iPad got nothing but its mark.
+        assert host.session is session
+        ipad.send_json({"type": "annotate", "element": pencil_mark()})
+        assert ipad.receive_json()["op"] == "annotation-added"
+
+
+class FakeVoice:
+    """Stands in for a voice connection's runner: records that it was hung up."""
+
+    def __init__(self) -> None:
+        self.hung_up = False
+
+    async def cancel(self) -> None:
+        self.hung_up = True
+
+
+def test_a_confirmed_switch_ends_the_session_on_every_device_and_starts_the_new_one(tmp_path):
+    client, host = server(tmp_path)
+    client.post("/api/session", json={"lesson": "juez-en-dos-trazos"})
+    old = host.session
+    old.board.add_shape(old.lesson.segments[0].shapes[0])
+    voice = FakeVoice()
+
+    with (
+        client,
+        client.websocket_connect("/api/board?device=laptop") as laptop,
+        client.websocket_connect("/api/board?device=ipad") as ipad,
+    ):
+        for device in (laptop, ipad):
+            [device.receive_json() for _ in range(3)]  # board, voice, lesson
+        client.portal.call(host.take_voice, "laptop", voice)
+        for device in (laptop, ipad):
+            assert device.receive_json() == {"type": "voice-device", "device": "laptop"}
+
+        response = client.post("/api/session", json={"lesson": "validar-un-juez", "confirm": True})
+
+        assert response.status_code == 200
+        assert response.json() == {"lesson": "validar-un-juez"}
+        for device in (laptop, ipad):
+            assert [device.receive_json() for _ in range(5)] == [
+                {"type": "board-snapshot", "seq": 0, "ops": []},
+                {"type": "voice-device", "device": None},
+                {"type": "lesson", "lesson": None},
+                {"type": "board-snapshot", "seq": 0, "ops": []},
+                {"type": "lesson", "lesson": "validar-un-juez"},
+            ]
+    assert voice.hung_up
+    assert host.session.lesson.id == "validar-un-juez"
+    assert read_trace(old.trace_path)[-1]["type"] == "session_ended"
+
+
+def test_choosing_the_running_lesson_needs_no_confirmation(tmp_path):
+    client, host = server(tmp_path)
+    client.post("/api/session", json={"lesson": "validar-un-juez"})
+
+    response = client.post("/api/session", json={"lesson": "validar-un-juez"})
+
+    assert response.status_code == 200
+
+
+def test_with_no_session_running_a_lesson_starts_without_confirmation(tmp_path):
+    client, host = server(tmp_path)
+    client.post("/api/session", json={"lesson": "juez-en-dos-trazos"})
+    with client:
+        client.portal.call(host.end_session)
+        response = client.post("/api/session", json={"lesson": "validar-un-juez"})
+
+    assert response.status_code == 200
     assert host.session.lesson.id == "validar-un-juez"
 
 
@@ -97,6 +168,7 @@ def test_a_board_device_alone_sees_an_empty_board_and_starts_no_session(tmp_path
     with client.websocket_connect("/api/board?device=ipad") as ipad:
         assert ipad.receive_json() == {"type": "board-snapshot", "seq": 0, "ops": []}
         assert ipad.receive_json() == {"type": "voice-device", "device": None}
+        assert ipad.receive_json() == {"type": "lesson", "lesson": None}
 
     assert not list((tmp_path / "sessions").glob("*"))
 
@@ -116,6 +188,7 @@ def test_every_device_gets_each_new_operation_once_in_order_and_a_late_one_the_s
         for device in (laptop, ipad):
             device.receive_json()  # the empty board
             device.receive_json()  # who has the voice
+            device.receive_json()  # the lesson
         board.add_shape(respuesta)
         board.add_shape(juez)
         board.connect("respuesta", "juez", "lo evalúa")
@@ -159,6 +232,7 @@ def test_a_mark_drawn_on_one_device_reaches_every_device_and_late_ones_in_the_sn
         for device in (laptop, ipad):
             device.receive_json()  # the empty board
             device.receive_json()  # who has the voice
+            device.receive_json()  # the lesson
 
         ipad.send_json({"type": "annotate", "element": pencil_mark()})
         added = [device.receive_json() for device in (laptop, ipad)]
@@ -191,6 +265,7 @@ def test_a_mark_the_board_cannot_take_is_dropped_and_the_board_goes_on(tmp_path)
     with client.websocket_connect("/api/board?device=ipad") as ipad:
         ipad.receive_json()  # the board
         ipad.receive_json()  # who has the voice
+        ipad.receive_json()  # the lesson
         ipad.send_json({"type": "annotate", "element": {**pencil_mark(), "id": "respuesta"}})
         ipad.send_json({"type": "annotate", "element": {**pencil_mark(), "type": "image"}})
         ipad.send_text("not json")
@@ -216,6 +291,7 @@ def test_any_device_can_pause_and_resume_the_lesson_with_its_button(tmp_path):
         for device in (laptop, ipad):
             device.receive_json()  # the empty board
             device.receive_json()  # who has the voice
+            device.receive_json()  # the lesson
         ipad.send_json({"type": "pause"})
         paused = laptop.receive_json()
         assert ipad.receive_json() == paused

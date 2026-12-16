@@ -44,7 +44,9 @@ test("starting the session gives the chosen lesson", async ({ page, request }) =
   await expect
     .poll(() => page.evaluate(() => window.__tizzai!.api.getSceneElements().map((e) => e.id)), { timeout: 10_000 })
     .toEqual(["x", expect.any(String)]);
-  await expect(picker).toBeDisabled();
+  // The picker stays open: choosing another lesson asks first (shared-board.spec.ts).
+  await expect(picker).toHaveValue("una-forma");
+  await expect(page.getByRole("button", { name: "Terminar", exact: true })).toBeVisible();
 });
 
 test("the board says why the server refuses the chosen lesson", async ({ page, request }) => {

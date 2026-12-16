@@ -15,19 +15,27 @@ export async function fetchLessons(): Promise<LessonEntry[]> {
   return (await response.json()) as LessonEntry[];
 }
 
+/** What the session server answers when a device chooses a lesson. */
+export type LessonStart =
+  | { started: true }
+  | { started: false; problems: string[] }
+  /** Another lesson's session is running: the learner must confirm ending it first. */
+  | { started: false; running: string };
+
 /**
- * Asks the session server to give a lesson (POST /api/session); returns why it
- * cannot, or nothing when the session gives it.
+ * Asks the session server to give a lesson (POST /api/session). Another lesson
+ * replaces a running session only with `confirm`, once the learner said so.
  */
-export async function startLesson(lesson: string): Promise<string[]> {
+export async function startLesson(lesson: string, confirm = false): Promise<LessonStart> {
   const response = await fetch("/api/session", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ lesson }),
+    body: JSON.stringify({ lesson, confirm }),
   });
-  if (response.status === 422) return ((await response.json()) as { problems: string[] }).problems;
+  if (response.status === 409) return { started: false, ...((await response.json()) as { running: string }) };
+  if (response.status === 422) return { started: false, ...((await response.json()) as { problems: string[] }) };
   if (!response.ok) throw new Error(`POST /api/session: ${response.status}`);
-  return [];
+  return { started: true };
 }
 
 export function lessonLabel(lesson: LessonEntry): string {

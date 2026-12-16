@@ -112,3 +112,56 @@ test("switching the voice device mid-session moves the microphone and the sessio
   await expect.poll(() => ids(ipad)).toEqual(["a", "b", "c"]);
   expect(await board(ipad)).toEqual(await board(laptop));
 });
+
+test("choosing another lesson on a second device asks first, and once confirmed both boards switch", async ({
+  browser,
+}) => {
+  const laptop = await open(browser, LAPTOP);
+  const ipad = await open(browser, IPAD);
+  await laptop.getByTestId("start").click();
+  await expect.poll(() => ids(ipad), { timeout: 10_000 }).toEqual(["a", "b"]);
+  const picker = ipad.getByRole("combobox", { name: "Lección" });
+  await expect(picker).toHaveValue("tres-formas"); // every device shows the lesson being given
+
+  await picker.selectOption("una-forma");
+  await ipad.getByTestId("start").click();
+  const ask = ipad.getByRole("dialog", { name: "¿Terminar la lección en curso?" });
+  await expect(ask).toBeVisible();
+  await ask.getByRole("button", { name: "Cancelar" }).click();
+
+  // Cancel leaves everything as it was.
+  await expect(ask).toBeHidden();
+  await expect(picker).toHaveValue("tres-formas");
+  await expect(laptop.getByTestId("voice")).toHaveText("Tienes la voz");
+  expect(await micLive(laptop)).toBe(true);
+  expect(await ids(laptop)).toEqual(["a", "b"]);
+  expect(await ids(ipad)).toEqual(["a", "b"]);
+
+  await picker.selectOption("una-forma");
+  await ipad.getByTestId("start").click();
+  await ask.getByRole("button", { name: "Terminar y empezar" }).click();
+
+  // The old session ends on both devices; the new one starts with the iPad's voice.
+  await expect.poll(() => ids(ipad), { timeout: 10_000 }).toEqual(["x"]);
+  await expect.poll(() => ids(laptop)).toEqual(["x"]);
+  await expect(ipad.getByTestId("voice")).toHaveText("Tienes la voz");
+  await expect(laptop.getByTestId("voice")).toHaveText("La voz está en otro dispositivo");
+  await expect.poll(() => micLive(laptop)).toBe(false);
+  await expect(laptop.getByRole("combobox", { name: "Lección" })).toHaveValue("una-forma");
+});
+
+test("choosing the lesson being given joins it, with no question", async ({ browser }) => {
+  const laptop = await open(browser, LAPTOP);
+  const ipad = await open(browser, IPAD);
+  await laptop.getByTestId("start").click();
+  await expect.poll(() => ids(ipad), { timeout: 10_000 }).toEqual(["a", "b"]);
+  await laptop.getByRole("button", { name: "Terminar", exact: true }).click();
+  await expect(ipad.getByTestId("voice")).toHaveText("Nadie tiene la voz", { timeout: 10_000 });
+
+  await ipad.getByTestId("start").click();
+
+  await expect(ipad.getByTestId("voice")).toHaveText("Tienes la voz", { timeout: 10_000 });
+  await expect(ipad.getByRole("dialog")).toHaveCount(0);
+  // The same session goes on: the tutor's second reply, on the same board.
+  await expect.poll(() => ids(ipad), { timeout: 10_000 }).toEqual(["a", "b", "c"]);
+});

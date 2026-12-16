@@ -8,9 +8,12 @@ The server runs one session at a time (one learner). Devices reach it two ways:
   fresh snapshot, so it catches up on what it missed.
 - **Lesson**: the device that starts a lesson posts ``{"lesson": "<id>"}`` to
   ``/api/session``. Choosing the lesson the session already gives keeps the session
-  (the voice moves, the lesson goes on); choosing another ends it and starts a new one,
-  and every device gets the new, empty board. A lesson that does not exist or is
-  broken is refused with ``422 {"problems": [...]}`` and the session goes on.
+  (the voice moves, the lesson goes on). Choosing another while a session runs is
+  refused with ``409 {"running": "<id>"}``: the device asks the learner, and posts
+  again with ``"confirm": true`` once they confirm. That ends the session (its voice
+  connection is hung up, its trace closes) and starts a new one, and every device gets
+  the new, empty board. A lesson that does not exist or is broken is refused with
+  ``422 {"problems": [...]}`` and the session goes on.
   Pipecat's offer route drops the offer's request data, so the choice cannot travel
   with the offer.
 - **Voice** (one device at a time): Pipecat's SmallWebRTC offer at
@@ -22,6 +25,7 @@ Messages from the server on the board WebSocket, besides board operations and
 snapshots (:mod:`tizzai.board`)::
 
     {"type": "voice-device", "device": "<id>" | null}
+    {"type": "lesson", "lesson": "<id>" | null}   # the lesson the session gives, if any
 
 Messages from a device: the pause and resume buttons, and the learner's marks
 (annotations). Each mark becomes a board operation, so every device gets it, a
@@ -64,6 +68,14 @@ transport_params = {
 }
 
 
+class SessionRunning(Exception):
+    """Another lesson was chosen while a session runs, without the learner's confirmation."""
+
+    def __init__(self, running: str) -> None:
+        super().__init__(f"a session of '{running}' is running")
+        self.running = running
+
+
 class DeviceLink:
     """One device's board connection: what the server still has to send it."""
 
@@ -98,10 +110,16 @@ class SessionHost:
         assert self._session is not None
         return self._session
 
-    async def start_lesson(self, lesson: str) -> Session:
-        """A device starts a lesson; raises LessonError or SessionRefused if it cannot be given."""
+    async def start_lesson(self, lesson: str, *, confirm: bool = False) -> Session:
+        """A device starts a lesson; raises LessonError or SessionRefused if it cannot be given.
+
+        Another lesson replaces a running session only once the learner confirmed it:
+        without ``confirm``, raises SessionRunning and nothing changes.
+        """
         if self._session is not None and self._session.lesson.id == lesson:
             return self._session
+        if self._session is not None and not confirm:
+            raise SessionRunning(self._session.lesson.id)
         session = self._new_session(lesson)  # refused before the current session ends
         await self.end_session()
         self._open(session)
@@ -113,6 +131,7 @@ class SessionHost:
         session.board.listen(lambda message: self._session is session and self._broadcast(message))
         logger.info(f"Session trace: {session.trace_path}")
         self._broadcast(session.board.snapshot())
+        self._broadcast(self._lesson_message())
 
     def connect(self, device: str) -> DeviceLink:
         """A device opens the board: it gets the snapshot, then everything live."""
@@ -120,6 +139,7 @@ class SessionHost:
         # No await between the snapshot and joining the broadcast: nothing is lost or repeated.
         link.send(self._session.board.snapshot() if self._session else EMPTY_BOARD)
         link.send(self._voice_message())
+        link.send(self._lesson_message())
         self._links.add(link)
         return link
 
@@ -166,6 +186,7 @@ class SessionHost:
             self._session = None
         self._broadcast(EMPTY_BOARD)
         self._broadcast(self._voice_message())
+        self._broadcast(self._lesson_message())
 
     def close(self) -> None:
         """The server stops: the session ends with it."""
@@ -182,6 +203,9 @@ class SessionHost:
     def _voice_message(self) -> dict:
         return {"type": VOICE_DEVICE, "device": self.voice_device}
 
+    def _lesson_message(self) -> dict:
+        return {"type": "lesson", "lesson": self._session.lesson.id if self._session else None}
+
     def _broadcast(self, message: dict) -> None:
         for link in self._links:
             link.send(message)
@@ -191,9 +215,13 @@ def add_board_routes(app: FastAPI, host: SessionHost) -> None:
     """The board WebSocket every device opens and the lesson choice, under ``/api``."""
 
     @app.post("/api/session")
-    async def start_lesson(lesson: str = Body(embed=True)) -> JSONResponse:
+    async def start_lesson(
+        lesson: str = Body(embed=True), confirm: bool = Body(False, embed=True)
+    ) -> JSONResponse:
         try:
-            session = await host.start_lesson(lesson)
+            session = await host.start_lesson(lesson, confirm=confirm)
+        except SessionRunning as running:
+            return JSONResponse({"running": running.running}, status_code=409)
         except (LessonError, SessionRefused) as error:
             return JSONResponse({"problems": error.problems}, status_code=422)
         return JSONResponse({"lesson": session.lesson.id})
