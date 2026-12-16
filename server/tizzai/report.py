@@ -2,9 +2,20 @@
 
     uv run tizzai-report show                 # the latest session
     uv run tizzai-report show <session>       # a session by name, part of its name, or path
+    uv run tizzai-report label <session> pass
+    uv run tizzai-report label <session> fail --item sync --note "drew the judge late"
+    uv run tizzai-report list                 # every session, with its label
+    uv run tizzai-report summary              # the labelled sessions' failure modes
 
 The report checks the quality-bar items that code can verify (see :mod:`tizzai.checks`)
-and prints each one with pass or fail and its numbers.
+and prints each one with pass or fail and its numbers. Hints instead of answers is
+marked ``listen``: the trace shows each missed answer and the hint the server gave,
+but not what the right answer sounds like, so whether the tutor gave it away needs
+the owner's ear; the report prints what the tutor said after each miss.
+
+A label is the owner's verdict on a session: pass, or fail with the quality-bar item
+that went wrong first and a note on what happened. It is stored next to the trace as
+``<session>.label.json``, under ``sessions/``, which the repository does not track.
 """
 
 import argparse
@@ -14,6 +25,8 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 
+from loguru import logger
+
 from tizzai.checks import (
     interruptions,
     late_shapes,
@@ -21,7 +34,6 @@ from tizzai.checks import (
     unsignalled_sentences,
 )
 from tizzai.config import REPO_ROOT
-from tizzai.trace import read_trace
 
 SESSIONS = REPO_ROOT / "sessions"
 
@@ -92,7 +104,7 @@ def _interruption_and_answer(trace: list[dict]) -> list[Item]:
         f"answer {'never' if i.answer_latency is None else 'in ' + _ms(i.answer_latency)}"
         for i in found
     )
-    of = f", worst of {len(found)}"
+    of = f", worst of {_plural(len(found), 'interruption')}"
 
     if None in stops:
         stop = Item("Interruption", "fail", f"the voice never stopped{of}", details)
@@ -172,16 +184,24 @@ def render(name: str, trace: list[dict], label: dict | None = None) -> str:
     if refused:
         lines.append("The lesson was refused before the session started:")
         lines += [f"  - {p}" for p in refused["problems"]]
-        return "\n".join(lines)
-    for item in quality_report(trace):
-        lines.append(f"{item.status.upper():<7} {item.name:<16} {item.summary}")
-        lines += [f"{'':<10}{d}" for d in item.details]
-    lines += ["", "Not checked by code: narrative thread, annotations, cost."]
+    else:
+        for item in quality_report(trace):
+            lines.append(f"{item.status.upper():<7} {item.name:<16} {item.summary}")
+            lines += [f"{'':<10}{d}" for d in item.details]
+        lines += ["", "Not checked by code: narrative thread, annotations, cost."]
     if label is None:
         lines.append(f"Label: none yet (tizzai-report label {name} pass|fail)")
     else:
         lines.append(f"Label: {describe_label(label)}")
     return "\n".join(lines)
+
+
+def read_trace(path: Path) -> list[dict]:
+    # tizzai.trace imports Pipecat, which logs a banner as it loads: import it only once
+    # main has quieted the log.
+    from tizzai.trace import read_trace
+
+    return read_trace(path)
 
 
 class ReportError(Exception):
@@ -262,6 +282,48 @@ def describe_label(label: dict | None) -> str:
     return ", ".join(parts)
 
 
+def _plural(n: int, word: str) -> str:
+    return f"{n} {word}{'s' * (n != 1)}"
+
+
+def render_list(traces: list[Path]) -> str:
+    """One line per session: its name, its label, and how many automatic checks it fails."""
+    if not traces:
+        return "No sessions yet."
+    width = max(len(p.stem) for p in traces)
+    lines = []
+    for path in traces:
+        label = read_label(path)
+        failed = sum(1 for item in quality_report(read_trace(path)) if item.status == "fail")
+        checks = f"{_plural(failed, 'check')} fail" if failed else "checks ok"
+        verdict = label["verdict"] if label else "unlabelled"
+        note = describe_label(label).partition(", ")[2] if label else ""
+        lines.append(f"{path.stem:<{width}}  {verdict:<10}  {checks:<13}  {note}".rstrip())
+    return "\n".join(lines)
+
+
+def render_summary(traces: list[Path]) -> str:
+    """Across the labelled sessions, the fail notes grouped by what failed, most frequent first."""
+    labelled = [(p, label) for p in traces if (label := read_label(p)) is not None]
+    unlabelled = f"{_plural(len(traces) - len(labelled), 'session')} unlabelled."
+    if not labelled:
+        return f"No labelled sessions yet. {unlabelled}"
+    failed = [(p, label) for p, label in labelled if label["verdict"] == "fail"]
+    lines = [
+        f"{_plural(len(labelled), 'labelled session')}: "
+        f"{len(labelled) - len(failed)} pass, {len(failed)} fail. {unlabelled}",
+    ]
+    modes: dict[str, list[str]] = {}
+    for path, label in failed:
+        modes.setdefault(label["item"], []).append(f"{path.stem}: {label['note']}")
+    if modes:
+        lines += ["", "Failure modes, most frequent first:"]
+        for item, notes in sorted(modes.items(), key=lambda m: -len(m[1])):
+            lines.append(f"  {item} ({_plural(len(notes), 'session')})")
+            lines += [f"    {note}" for note in notes]
+    return "\n".join(lines)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="tizzai-report", description=__doc__.split("\n\n")[0])
     parser.add_argument(
@@ -275,9 +337,20 @@ def main(argv: list[str] | None = None) -> int:
     label.add_argument("verdict", choices=("pass", "fail"))
     label.add_argument("--item", choices=QUALITY_BAR, help="what failed (needed for fail)")
     label.add_argument("--note", help="the first thing that went wrong (needed for fail)")
+    commands.add_parser("list", help="every session, with its label")
+    commands.add_parser("summary", help="the labelled sessions' failure modes")
     args = parser.parse_args(argv)
+    # Keep the terminal for the report: Pipecat logs a banner when the trace reader loads it.
+    logger.remove()
+    logger.add(sys.stderr, level="WARNING")
 
     try:
+        if args.command == "list":
+            print(render_list(sessions_in(args.sessions)))
+            return 0
+        if args.command == "summary":
+            print(render_summary(sessions_in(args.sessions)))
+            return 0
         path = find_session(args.sessions, args.session)
         if args.command == "label":
             written = write_label(path, args.verdict, args.item, args.note)

@@ -180,3 +180,55 @@ def test_labels_of_recorded_sessions_are_never_committed():
         ["git", "check-ignore", "--no-index", "--quiet", str(label)], cwd=REPO_ROOT
     )
     assert ignored.returncode == 0, f"{label} is not ignored by git"
+
+
+def label(capsys, sessions: Path, name: str, *args: str) -> None:
+    report_lines(capsys, "--sessions", str(sessions), "label", name, *args)
+
+
+def test_the_list_shows_every_session_with_its_label_and_its_checks(tmp_path, capsys):
+    write_trace(tmp_path, "20261216T090000000000Z-juez-en-dos-trazos", SLOW)
+    write_trace(tmp_path, "20261216T100000000000Z-validar-un-juez", SLOW[:1])
+    label(capsys, tmp_path, "T0900", "fail", "--item", "interruption", "--note", "talked over me")
+
+    lines = report_lines(capsys, "--sessions", str(tmp_path), "list")
+
+    assert re.search(
+        r"^20261216T090000000000Z-juez-en-dos-trazos +fail +3 checks fail "
+        r"+interruption: talked over me$",
+        line(lines, "T0900"),
+    )
+    assert re.search(
+        r"^20261216T100000000000Z-validar-un-juez +unlabelled +checks ok$", line(lines, "T1000")
+    )
+
+
+def test_the_summary_groups_the_notes_of_failed_sessions_so_failure_modes_stand_out(
+    tmp_path, capsys
+):
+    for hour in ("09", "10", "11", "12", "13"):
+        write_trace(tmp_path, f"20261216T{hour}0000000000Z-juez-en-dos-trazos", SLOW[:1])
+    label(capsys, tmp_path, "T09", "fail", "--item", "sync", "--note", "drew the judge late")
+    label(capsys, tmp_path, "T10", "pass")
+    label(capsys, tmp_path, "T11", "fail", "--item", "interruption", "--note", "kept talking")
+    label(capsys, tmp_path, "T12", "fail", "--item", "sync", "--note", "no signal on the judge")
+
+    lines = report_lines(capsys, "--sessions", str(tmp_path), "summary")
+
+    assert lines[:2] == ["4 labelled sessions: 1 pass, 3 fail. 1 session unlabelled.", ""]
+    assert lines[2:] == [
+        "Failure modes, most frequent first:",
+        "  sync (2 sessions)",
+        "    20261216T090000000000Z-juez-en-dos-trazos: drew the judge late",
+        "    20261216T120000000000Z-juez-en-dos-trazos: no signal on the judge",
+        "  interruption (1 session)",
+        "    20261216T110000000000Z-juez-en-dos-trazos: kept talking",
+    ]
+
+
+def test_the_summary_says_when_no_session_is_labelled_yet(tmp_path, capsys):
+    write_trace(tmp_path, "20261216T090000000000Z-juez-en-dos-trazos", SLOW[:1])
+
+    lines = report_lines(capsys, "--sessions", str(tmp_path), "summary")
+
+    assert lines == ["No labelled sessions yet. 1 session unlabelled."]
