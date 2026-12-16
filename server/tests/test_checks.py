@@ -27,6 +27,9 @@ INTRO = [
 ]
 
 
+RESPUESTA = {"id": "respuesta", "kind": "rectangle", "label": "Respuesta", "x": 120, "y": 160}
+
+
 async def trace_of(tmp_path, *steps):
     session = await run_headless_session(
         load_lesson(LESSON), FakeTutor(replies=[list(steps)]), ScriptedLearner(), trace_dir=tmp_path
@@ -136,18 +139,23 @@ def test_the_answer_is_timed_from_the_end_of_a_question_with_pauses_in_it():
     assert found.resumed_segment == "respuesta-y-juez"
 
 
-async def test_a_shape_drawn_after_the_sentence_that_names_it_is_late(tmp_path):
-    trace = await trace_of(
-        tmp_path,
-        go_to("respuesta-y-juez"),
-        say("Empezamos por la respuesta que da el modelo.", 0.1),
-        draw("respuesta"),
-    )
+def test_a_shape_drawn_after_the_sentence_that_names_it_is_late():
+    # Fixed times, so the lag does not depend on how loaded the machine is.
+    trace = [
+        {"t": 1.0, "type": "segment_started", "segment": "respuesta-y-juez"},
+        {
+            "t": 3.2,
+            "type": "tutor_sentence",
+            "text": "Empezamos por la respuesta que da el modelo.",
+            "started_at": 1.5,
+        },
+        {"t": 1.75, "type": "board_op", "op": {"op": "add-shape", "shape": RESPUESTA}},
+    ]
 
     [late] = late_shapes(trace)
     assert late.shape == "respuesta"
     assert late.sentence == "Empezamos por la respuesta que da el modelo."
-    assert late.lag >= 0.1
+    assert late.lag == pytest.approx(0.25)
 
 
 async def test_shapes_drawn_just_before_their_sentences_are_on_time(tmp_path):
