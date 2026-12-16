@@ -21,6 +21,7 @@ import yaml
 from tizzai.bot import lesson_routes
 from tizzai.host import SessionHost, serve, voice_bot
 from tizzai.lessons import LessonCatalog
+from tizzai.live.identity import IdentityStore
 from tizzai.session import Session
 from tizzai.testing import FAKE_MODEL, Call, FakeTutor, Say, draw, say
 
@@ -42,6 +43,9 @@ def main() -> None:
         for lesson, lesson_replies in spec["replies"].items()
     }
     trace_dir = Path(tempfile.mkdtemp(prefix="tizzai-fake-sessions-"))
+    state_dir = Path(tempfile.mkdtemp(prefix="tizzai-fake-state-"))
+    identity = IdentityStore(state_dir)
+    os.environ["TIZZAI_PAIRING_OPEN"] = "1"
     played: dict[int, int] = {}  # replies played, by session
 
     def fake_tutor(session: Session) -> FakeTutor:
@@ -62,7 +66,13 @@ def main() -> None:
         played.clear()
         return {"ok": True}
 
-    serve(host, voice_bot(host, fake_tutor), lesson_routes(catalog))
+    serve(
+        host,
+        voice_bot(host, fake_tutor),
+        lesson_routes(catalog),
+        identity=identity,
+        open_pairing=True,
+    )
 
 
 if __name__ == "__main__":

@@ -32,6 +32,7 @@ addopts = "-m 'not live'"
 [project.scripts]
 tizzai = "tizzai.bot:main"
 tizzai-check = "tizzai.check:main"
+tizzai-pair = "tizzai.live.pair:main"
 tizzai-report = "tizzai.report:main"
 
 [tool.ruff]

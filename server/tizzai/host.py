@@ -44,7 +44,7 @@ no lesson is on: it opens none.
 import asyncio
 import json
 import sys
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
 
 from fastapi import APIRouter, Body, FastAPI, WebSocket, WebSocketDisconnect
 from fastapi.responses import JSONResponse
@@ -57,11 +57,17 @@ from pipecat.services.llm_service import LLMService
 from pipecat.transports.base_transport import TransportParams
 from pipecat.workers.runner import WorkerRunner
 
-from tizzai.board import BOARD_SNAPSHOT, BoardError
+from tizzai.board import BOARD_OP, BOARD_SNAPSHOT, BoardError
 from tizzai.lesson import LessonError
+from tizzai.live.clock import SessionClock
+from tizzai.live.identity import IdentityStore
+from tizzai.live.leases import VoiceLease
 from tizzai.session import BUTTONS, Session, SessionRefused
 
 VOICE_DEVICE = "voice-device"
+VOICE_LEASE = "voice-lease"
+CUT = "cut"
+PRESENT_LEAD_SECONDS = 0.08
 EMPTY_BOARD = {"type": BOARD_SNAPSHOT, "session": None, "seq": 0, "ops": []}
 
 transport_params = {
@@ -80,12 +86,24 @@ class SessionRunning(Exception):
 class DeviceLink:
     """One device's board connection: what the server still has to send it."""
 
+    live = False
+
     def __init__(self, device: str) -> None:
         self.device = device
         self.outbox: asyncio.Queue[dict] = asyncio.Queue()
 
     def send(self, message: dict) -> None:
         self.outbox.put_nowait(message)
+
+
+class LiveLink(DeviceLink):
+    """One device's live connection (ADR-0006): the new wire and its capabilities."""
+
+    live = True
+
+    def __init__(self, device: str, capabilities: Sequence[str] = ()) -> None:
+        super().__init__(device)
+        self.capabilities = list(capabilities)
 
 
 class SessionHost:
@@ -102,6 +120,9 @@ class SessionHost:
         self._links: set[DeviceLink] = set()
         self.voice_device: str | None = None
         self._voice_runner: WorkerRunner | None = None
+        self._voice_epoch: int | None = None
+        self.clock = SessionClock()
+        self.voice_lease = VoiceLease()
         # One lesson start at a time: ending a session awaits its voice hanging up.
         self._starting = asyncio.Lock()
 
@@ -111,6 +132,11 @@ class SessionHost:
         if self._session is None:
             self._open(self._new_session(None))
         assert self._session is not None
+        return self._session
+
+    @property
+    def current_session(self) -> Session | None:
+        """The running session, without opening the default one."""
         return self._session
 
     async def start_lesson(self, lesson: str, *, confirm: bool = False) -> Session:
@@ -138,22 +164,42 @@ class SessionHost:
         self._broadcast(self._lesson_message())
 
     def connect(self, device: str) -> DeviceLink:
-        """A device opens the board: it gets the snapshot, then everything live."""
+        """A device opens the legacy board: it gets the snapshot, then everything live."""
         link = DeviceLink(device)
         # No await between the snapshot and joining the broadcast: nothing is lost or repeated.
         link.send(self._session.board.snapshot() if self._session else EMPTY_BOARD)
         link.send(self._voice_message())
         link.send(self._lesson_message())
+        self._record_device("device_attached", device)
+        self._links.add(link)
+        return link
+
+    def connect_live(self, device: str, capabilities: Sequence[str] = ()) -> LiveLink:
+        """A device opens the live protocol: snapshot, voice lease and lesson, then live."""
+        link = LiveLink(device, capabilities)
+        link.send(self._session.board.snapshot() if self._session else EMPTY_BOARD)
+        link.send(self._lease_message())
+        link.send(self._lesson_message())
+        self._record_device("device_attached", device)
         self._links.add(link)
         return link
 
     def disconnect(self, link: DeviceLink) -> None:
+        if link not in self._links:
+            return
         self._links.discard(link)
+        self._record_device("device_detached", link.device)
+
+    def disconnect_live(self, link: DeviceLink) -> None:
+        self.disconnect(link)
 
     async def take_voice(self, device: str, runner: WorkerRunner) -> None:
         """``device`` becomes the voice device; the previous voice connection stops."""
         previous, self._voice_runner = self._voice_runner, runner
+        snapshot = self.voice_lease.acquire(device)
+        self._voice_epoch = snapshot["epoch"]
         self._set_voice_device(device)
+        self._publish_voice_lease()
         if previous is not None:
             await previous.cancel()
 
@@ -163,9 +209,30 @@ class SessionHost:
 
     def release_voice(self, runner: WorkerRunner) -> None:
         """A voice connection ended; if it still had the voice, nobody has it now."""
-        if self._voice_runner is runner:
-            self._voice_runner = None
-            self._set_voice_device(None)
+        if self._voice_runner is not runner:
+            return
+        epoch = self._voice_epoch
+        self._voice_runner = None
+        self._voice_epoch = None
+        holder = self.voice_lease.holder
+        if holder is None or epoch is None or not self.voice_lease.release(holder, epoch):
+            return
+        self._publish_voice_lease()
+        self._set_voice_device(None)
+
+    async def drop_voice(self, device: str) -> bool:
+        """Release and cancel the voice if ``device`` is its current holder."""
+        if self.voice_lease.holder != device:
+            return False
+        runner, self._voice_runner = self._voice_runner, None
+        self._voice_epoch = None
+        if not self.voice_lease.release(device, self.voice_lease.epoch):
+            return False
+        self._publish_voice_lease()
+        self._set_voice_device(None)
+        if runner is not None:
+            await runner.cancel()
+        return True
 
     async def receive(self, device: str, message: object) -> None:
         """A message from a device's board link: a button pressed, or a learner's mark."""
@@ -185,18 +252,29 @@ class SessionHost:
     async def end_session(self) -> None:
         """End the session; the next device or voice connection starts a new one."""
         runner, self._voice_runner = self._voice_runner, None
+        self._voice_epoch = None
         if runner is not None:
             await runner.cancel()
+        lease_changed = self._release_lease()
         self.voice_device = None
         if self._session is not None:
             self._session.end()
             self._session = None
         self._broadcast(EMPTY_BOARD)
+        if lease_changed:
+            self._broadcast_voice_lease_only()
         self._broadcast(self._voice_message())
         self._broadcast(self._lesson_message())
 
     def close(self) -> None:
         """The server stops: the session ends with it."""
+        self._voice_runner = None
+        self._voice_epoch = None
+        lease_changed = self._release_lease()
+        self.voice_device = None
+        if lease_changed:
+            self._broadcast_voice_lease_only()
+            self._broadcast(self._voice_message())
         if self._session is not None:
             self._session.end()
 
@@ -210,12 +288,74 @@ class SessionHost:
     def _voice_message(self) -> dict:
         return {"type": VOICE_DEVICE, "device": self.voice_device}
 
+    def _lease_message(self) -> dict:
+        return {"type": VOICE_LEASE, "lease": self.voice_lease.snapshot()}
+
     def _lesson_message(self) -> dict:
         return {"type": "lesson", "lesson": self._session.lesson.id if self._session else None}
 
-    def _broadcast(self, message: dict) -> None:
+    def _record_device(self, event_type: str, device: str) -> None:
+        if self._session is not None:
+            self._session.trace.record(event_type, device=device)
+
+    def _release_lease(self) -> bool:
+        holder = self.voice_lease.holder
+        if holder is None:
+            return False
+        if not self.voice_lease.release(holder, self.voice_lease.epoch):
+            return False
+        if self._session is not None:
+            self._session.trace.record("voice_lease", **self.voice_lease.snapshot())
+        return True
+
+    def _publish_voice_lease(self) -> None:
+        if self._session is not None:
+            self._session.trace.record("voice_lease", **self.voice_lease.snapshot())
+        self._broadcast_voice_lease_only()
+
+    def _broadcast_voice_lease_only(self) -> None:
         for link in self._links:
-            link.send(message)
+            if link.live:
+                link.send(self._lease_message())
+
+    def _broadcast(self, message: dict) -> None:
+        message_type = message.get("type")
+        if message_type == VOICE_DEVICE:
+            for link in self._links:
+                if not link.live:
+                    link.send(message)
+            return
+        if message_type == BOARD_OP and message.get("op") == "freeze":
+            at = self.clock.now()
+            if self._session is not None:
+                self._session.trace.record(
+                    "cut",
+                    reason=message.get("reason"),
+                    board_seq=message.get("seq"),
+                    at=at,
+                )
+            session_id = message.get("session")
+            if session_id is None and self._session is not None:
+                session_id = self._session.trace.session
+            cut = {
+                "type": CUT,
+                "session": session_id,
+                "seq": message.get("seq"),
+                "reason": message.get("reason"),
+                "at": at,
+                "freeze": message,
+            }
+            for link in self._links:
+                link.send(cut if link.live else message)
+            return
+        present_at = None
+        if message_type == BOARD_OP:
+            present_at = self.clock.now() + PRESENT_LEAD_SECONDS
+        for link in self._links:
+            if link.live and message_type == BOARD_OP:
+                link.send({**message, "present_at": present_at})
+            else:
+                link.send(message)
 
 
 def add_board_routes(app: FastAPI, host: SessionHost) -> None:
@@ -330,15 +470,24 @@ async def _hang_up(runner_args: RunnerArguments) -> None:
 
 
 def serve(
-    host: SessionHost, bot: Callable[[RunnerArguments], Awaitable[None]], *routers: APIRouter
+    host: SessionHost,
+    bot: Callable[[RunnerArguments], Awaitable[None]],
+    *routers: APIRouter,
+    identity: IdentityStore | None = None,
+    open_pairing: bool = False,
 ) -> None:
-    """Run Pipecat's runner (WebRTC) with the board routes, until the server stops."""
+    """Run Pipecat's runner (WebRTC) with the board and live routes, until it stops."""
     from pipecat.runner.run import app
     from pipecat.runner.run import main as run
+
+    from tizzai.live.gateway import add_live_routes
 
     add_board_routes(app, host)
     for router in routers:
         app.include_router(router)
+    if identity is None:
+        identity = IdentityStore()
+    add_live_routes(app, host, identity, open_pairing=open_pairing)
     if "-t" not in sys.argv and "--transport" not in sys.argv:
         sys.argv += ["--transport", "webrtc"]
     sys.modules["__main__"].bot = bot  # Pipecat's runner looks for bot() in __main__

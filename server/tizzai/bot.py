@@ -13,6 +13,7 @@ from tizzai.config import load_config
 from tizzai.gemini import gemini_live
 from tizzai.host import SessionHost, serve, voice_bot
 from tizzai.lessons import LessonCatalog
+from tizzai.live.identity import IdentityStore
 from tizzai.session import Session
 
 
@@ -38,7 +39,10 @@ def main() -> None:
         )
     )
     serve(
-        host, voice_bot(host, lambda session: gemini_live(config, session)), lesson_routes(catalog)
+        host,
+        voice_bot(host, lambda session: gemini_live(config, session)),
+        lesson_routes(catalog),
+        identity=IdentityStore(),
     )
 
 

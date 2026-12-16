@@ -1,7 +1,8 @@
 """The session trace: an append-only event log per session, timed by one clock on the server.
 
 Each line of the file is one JSON event with ``t``, the seconds since the session
-started on the server's monotonic clock, and ``type``. Event types so far:
+started on the server's monotonic clock, ``type``, ``session`` (the trace file stem)
+and ``seq`` (the journal sequence, starting at 1). Event types so far:
 
 - ``session_refused``: ``lesson``, ``problems``. The lesson was broken; nothing follows.
 - ``session_started``: ``lesson``, ``model``.
@@ -56,6 +57,11 @@ started on the server's monotonic clock, and ``type``. Event types so far:
 - ``annotation_removed``: ``device``, ``id``: the learner erased a mark.
 - ``voice_device``: ``device``, the device that now carries the microphone and
   speaker (``None`` when no device does).
+- ``voice_lease``: ``holder``, ``epoch``, ``state``: the fenced voice lease changed.
+- ``device_attached`` / ``device_detached``: ``device``: a device joined or left the
+  session (Live Session Protocol).
+- ``cut``: ``reason``, ``board_seq``, ``at``: the board froze for an interruption or
+  a pause; recorded once per freeze broadcast.
 - ``connection_closing``: ``time_left`` (seconds, or null): Gemini Live has said
   it will close the connection (GoAway).
 - ``reconnection``: ``reason`` (``go_away``, ``connection_lost`` or
@@ -93,9 +99,13 @@ from pipecat.processors.frame_processor import FrameDirection
 class Trace:
     def __init__(self, path: Path) -> None:
         self.path = path
+        self.session = path.stem
         self._started = time.monotonic_ns()
+        existing = read_trace(path) if path.exists() else []
         path.parent.mkdir(parents=True, exist_ok=True)
         self._file = path.open("a", encoding="utf-8")
+        self._events: list[dict] = list(existing)
+        self._seq = max((int(event.get("seq", 0)) for event in existing), default=0)
 
     @classmethod
     def create(cls, trace_dir: Path, lesson_id: str) -> "Trace":
@@ -105,8 +115,30 @@ class Trace:
     def now(self) -> float:
         return (time.monotonic_ns() - self._started) / 1e9
 
+    @property
+    def cursor(self) -> int:
+        """The journal sequence number of the last event, or 0 when none was written."""
+        return self._seq
+
+    @property
+    def events(self) -> list[dict]:
+        """The events kept in memory, in order."""
+        return list(self._events)
+
+    def events_since(self, cursor: int = 0) -> list[dict]:
+        """The events written after ``cursor`` (exclusive)."""
+        return [event for event in self._events if event.get("seq", 0) > cursor]
+
     def record(self, type: str, **fields) -> dict:
-        event = {"t": round(self.now(), 6), "type": type, **fields}
+        self._seq += 1
+        event = {
+            "t": round(self.now(), 6),
+            "type": type,
+            "session": self.session,
+            "seq": self._seq,
+            **fields,
+        }
+        self._events.append(event)
         self._file.write(json.dumps(event, ensure_ascii=False) + "\n")
         self._file.flush()
         return event
