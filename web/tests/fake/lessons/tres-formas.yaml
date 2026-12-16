@@ -1,0 +1,41 @@
+# A lesson for the board-sync tests: three shapes, so a session can draw after a voice switch.
+title: Tres formas
+language: es
+thread: Tres formas, una detrás de otra.
+segments:
+  - id: tres-formas
+    idea: Tres formas en la pizarra.
+    shapes:
+      - id: a
+        kind: rectangle
+        label: A
+        x: 80
+        y: 120
+      - id: b
+        kind: ellipse
+        label: B
+        x: 400
+        y: 120
+      - id: c
+        kind: diamond
+        label: C
+        x: 720
+        y: 120
+    script:
+      - say: Esta es A.
+        names: a
+      - say: Esta es B.
+        names: b
+      - say: Esta es C.
+        names: c
+    check_question: ¿Cuántas formas hay en la pizarra?
+    hints:
+      - Cuéntalas de izquierda a derecha.
+    another_way:
+      shapes:
+        - {id: d, kind: rectangle, label: D, x: 80, y: 400}
+      script:
+        - say: Esta es D.
+          names: d
+sources:
+  - title: Prueba del tablero de Tizzai

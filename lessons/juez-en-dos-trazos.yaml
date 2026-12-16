@@ -1,0 +1,43 @@
+# The walking-skeleton lesson: one segment, two shapes, and the sentences that name them.
+# The format is described in server/tizzai/lesson.py; the lesson's id is this file's name.
+title: Un juez en dos trazos
+language: es
+thread: Un juez LLM lee la respuesta de un modelo y dice si pasa o no.
+segments:
+  - id: respuesta-y-juez
+    idea: Un juez LLM evalúa la respuesta de otro modelo.
+    shapes:
+      - id: respuesta
+        kind: rectangle
+        label: Respuesta
+        x: 120
+        y: 160
+      - id: juez
+        kind: ellipse
+        label: Juez
+        x: 460
+        y: 160
+    script:
+      - say: Empezamos por la respuesta que da el modelo.
+        names: respuesta
+      - say: Luego, un juez lee esa respuesta y dice si pasa o no.
+        names: juez
+    check_question: Con tus palabras, ¿qué hace el juez con la respuesta del modelo?
+    hints:
+      - Fíjate en lo que entra en el juez y en lo que sale de él.
+      - El juez no escribe la respuesta. ¿Qué decide sobre ella?
+    another_way:
+      shapes:
+        - id: sello
+          kind: diamond
+          label: Pasa o no pasa
+          x: 480
+          y: 380
+      script:
+        - say: Piensa en el juez como alguien con un sello en la mano.
+          names: sello
+        - say: Lee la respuesta y le pone «pasa» o «no pasa».
+        - say: Él no escribe nada nuevo. Solo decide.
+sources:
+  - title: Evals for AI Engineers, capítulo sobre jueces LLM
+    author: Shreya Shankar y Hamel Husain

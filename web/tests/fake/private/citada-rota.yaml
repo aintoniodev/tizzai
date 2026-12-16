@@ -1,0 +1,27 @@
+# A private lesson for the board tests whose cited quote is not in its source, so the
+# picker lists it as one that cannot be given. The fake server copies this folder
+# outside the repository, as private lessons must live (ADR-0004).
+title: Una cita rota
+language: es
+thread: Una forma sola, citada de un texto de prueba.
+segments:
+  - id: cita
+    idea: Una forma en la pizarra.
+    shapes:
+      - {id: x, kind: ellipse, label: X, x: 240, y: 160}
+    script:
+      - say: Esta es X.
+        names: x
+        cites:
+          - {source: prueba, quote: Esta forma es una elipse}
+    check_question: ¿Qué forma hay en la pizarra?
+    hints:
+      - Mira la elipse.
+    another_way:
+      shapes:
+        - {id: y, kind: rectangle, label: Y, x: 240, y: 400}
+      script:
+        - say: Esta es Y.
+          names: y
+sources:
+  - {id: prueba, title: Un texto de prueba, file: fuentes/prueba.txt}
