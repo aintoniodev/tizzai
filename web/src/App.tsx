@@ -11,6 +11,7 @@ import {
   fromLearner,
   isBoardOp,
   isBoardSnapshot,
+  isSessionLesson,
   isVoiceDevice,
   lastSignal,
   opElements,
@@ -46,6 +47,8 @@ export function App() {
   const [lesson, setLesson] = useState("");
   const [linkState, setLinkState] = useState<LinkState>("conectando");
   const [voiceDevice, setVoiceDevice] = useState<string | null | undefined>(undefined); // undefined: not heard yet
+  const [running, setRunning] = useState<string | null>(null); // the lesson the session gives
+  const [asking, setAsking] = useState(false); // whether to end the running session for another lesson
   const client = useRef<PipecatClient | null>(null);
   const link = useRef<ReturnType<typeof boardLink> | null>(null);
   const sequence = useRef(new BoardSequence());
@@ -101,6 +104,10 @@ export function App() {
         // Not on "nobody": that can be the end of the previous session, arriving on
         // the board link after this device has started the new one.
         if (message.device && message.device !== device && client.current) void releaseVoice();
+      } else if (isSessionLesson(message)) {
+        // Every device's picker shows the lesson being given.
+        setRunning(message.lesson);
+        if (message.lesson) setLesson(message.lesson);
       }
     },
     [api, device, enqueue, releaseVoice],
@@ -171,19 +178,34 @@ export function App() {
     }
   };
 
-  const start = async () => {
-    setStatus("connecting");
+  const start = async (confirm = false) => {
     try {
-      const problems = await startLesson(lesson);
-      if (problems.length) {
-        setStatus(`error: ${problems.join("; ")}`);
+      const answer = await startLesson(lesson, confirm);
+      if ("running" in answer) {
+        setAsking(true);
+        return;
+      }
+      if ("problems" in answer) {
+        setStatus(`error: ${answer.problems.join("; ")}`);
         return;
       }
     } catch (error) {
       setStatus(`error: ${String(error)}`);
       return;
     }
+    // The voice of an ended session, if this device had it, is let go before the new one.
+    if (client.current) await releaseVoice();
     await takeVoice();
+  };
+
+  const confirmSwitch = () => {
+    setAsking(false);
+    void start(true);
+  };
+
+  const cancelSwitch = () => {
+    setAsking(false);
+    if (running) setLesson(running);
   };
 
   const voice =
@@ -225,7 +247,7 @@ export function App() {
         <span data-testid="status">{status}</span>
         <label>
           Lección{" "}
-          <select value={lesson} onChange={(e) => setLesson(e.target.value)} disabled={!!voiceDevice}>
+          <select value={lesson} onChange={(e) => setLesson(e.target.value)}>
             {lessons.map((l) => (
               <option key={`${l.private}-${l.id}`} value={l.id} disabled={l.problems.length > 0}>
                 {lessonLabel(l)}
@@ -233,18 +255,47 @@ export function App() {
             ))}
           </select>
         </label>
-        {voiceDevice === device ? (
+        {voiceDevice === device && lesson === running ? (
           <button onClick={releaseVoice}>Terminar</button>
-        ) : voiceDevice ? (
+        ) : voiceDevice && lesson === running ? (
           <button onClick={takeVoice} data-testid="take-voice">
             Usar este dispositivo para la voz
           </button>
         ) : (
-          <button onClick={start} data-testid="start" disabled={!lesson}>
+          <button onClick={() => start()} data-testid="start" disabled={!lesson}>
             Empezar la lección
           </button>
         )}
       </div>
+      {asking && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="switch-title"
+          style={{
+            position: "absolute",
+            inset: 0,
+            zIndex: 20,
+            display: "grid",
+            placeItems: "center",
+            background: "rgba(0, 0, 0, 0.3)",
+            fontFamily: "system-ui",
+          }}
+        >
+          <div style={{ background: "#fff", padding: 24, borderRadius: 8, maxWidth: 360 }}>
+            <h2 id="switch-title" style={{ marginTop: 0, fontSize: 20 }}>
+              ¿Terminar la lección en curso?
+            </h2>
+            <p>La lección termina en todos los dispositivos y empieza la que has elegido.</p>
+            <div style={{ display: "flex", gap: 8, justifyContent: "flex-end" }}>
+              <button onClick={cancelSwitch} autoFocus>
+                Cancelar
+              </button>
+              <button onClick={confirmSwitch}>Terminar y empezar</button>
+            </div>
+          </div>
+        </div>
+      )}
       <svg
         ref={svg}
         data-testid="stroke-layer"

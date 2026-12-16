@@ -112,6 +112,12 @@ export interface VoiceDevice {
   device: string | null;
 }
 
+/** The lesson the session gives; null when no session runs. */
+export interface SessionLesson {
+  type: "lesson";
+  lesson: string | null;
+}
+
 export function isBoardOp(message: unknown): message is BoardOp {
   return typeof message === "object" && message !== null && (message as { type?: unknown }).type === "board-op";
 }
@@ -427,4 +433,8 @@ function edgePoint(e: Box, toward: [number, number], gap = 8): [number, number] 
   else if (e.type === "diamond") r = 1 / (Math.abs(ux) / hw + Math.abs(uy) / hh);
   else r = Math.min(hw / Math.abs(ux || 1e-9), hh / Math.abs(uy || 1e-9));
   return [cx + ux * (r + gap), cy + uy * (r + gap)];
+}
+
+export function isSessionLesson(message: unknown): message is SessionLesson {
+  return typeof message === "object" && message !== null && (message as { type?: unknown }).type === "lesson";
 }

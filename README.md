@@ -47,7 +47,7 @@ You need [uv](https://docs.astral.sh/uv/), Node 22 or later, and a free Gemini A
 
 4. Open http://localhost:5173 on the laptop, pick a lesson, press **Empezar la lección** and allow the microphone. The tutor opens with the lesson's narrative thread, then gives each segment out loud, drawing each shape just before it names it and closing with a check question.
 
-Every device that opens the board sees the same board. The device that pressed **Empezar la lección** starts the chosen lesson and is the voice device: it carries the microphone and the speaker. Any other device can take the voice with **Usar este dispositivo para la voz**; the first one lets go of its microphone and the tutor goes on from the new one. A device that drops and reconnects gets the whole board back.
+Every device that opens the board sees the same board. The device that pressed **Empezar la lección** starts the chosen lesson and is the voice device: it carries the microphone and the speaker. Any other device can take the voice with **Usar este dispositivo para la voz**; the first one lets go of its microphone and the tutor goes on from the new one. A device that drops and reconnects gets the whole board back. Every device's picker shows the lesson being given; choosing another one asks **¿Terminar la lección en curso?** on that device, and **Terminar y empezar** ends the session on every device and starts the new lesson.
 
 ### On the iPad and other devices: HTTPS over Tailscale
 
