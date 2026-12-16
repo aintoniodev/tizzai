@@ -5,12 +5,14 @@ These go through the server's real routes (FastAPI's test client), as the board 
 
 import asyncio
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
+import tizzai.host
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from tizzai.bot import lesson_routes
-from tizzai.host import SessionHost, add_board_routes
+from tizzai.host import SessionHost, add_board_routes, voice_bot
 from tizzai.lesson import LessonError
 from tizzai.lessons import LessonCatalog
 from tizzai.session import Session, SessionRefused
@@ -155,6 +157,36 @@ async def test_a_lesson_started_while_another_switch_hangs_up_waits_for_it(tmp_p
         assert [e["type"] for e in read_trace(session.trace_path)].count("session_ended") == 1
     traces = sorted((tmp_path / "sessions").glob("*.jsonl"))
     assert len(traces) == 1 + len({first, then})
+
+
+class Joined(Exception):
+    """Stops a voice connection once it has chosen its session."""
+
+
+async def test_a_voice_that_connects_during_a_lesson_switch_joins_the_new_session(
+    tmp_path, monkeypatch
+):
+    _, host = server(tmp_path)
+    await host.start_lesson("juez-en-dos-trazos")
+
+    async def create_transport(runner_args, params):
+        # The learner confirms another lesson while the WebRTC connection is set up.
+        await host.start_lesson("validar-un-juez", confirm=True)
+        return object()
+
+    monkeypatch.setattr(tizzai.host, "create_transport", create_transport)
+    joined: list[Session] = []
+
+    def speech_to_speech(session: Session):
+        joined.append(session)
+        raise Joined
+
+    bot = voice_bot(host, speech_to_speech)
+    with pytest.raises(Joined):
+        await bot(SimpleNamespace(session_id="laptop", handle_sigint=False))
+
+    assert joined == [host.session]
+    assert joined[0].lesson.id == "validar-un-juez"
 
 
 def test_a_confirmed_switch_ends_the_session_on_every_device_and_starts_the_new_one(tmp_path):

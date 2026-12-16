@@ -157,6 +157,10 @@ class SessionHost:
         if previous is not None:
             await previous.cancel()
 
+    def has_voice(self, runner: WorkerRunner) -> bool:
+        """Whether ``runner`` is the voice connection of the running session."""
+        return self._voice_runner is runner
+
     def release_voice(self, runner: WorkerRunner) -> None:
         """A voice connection ended; if it still had the voice, nobody has it now."""
         if self._voice_runner is runner:
@@ -270,15 +274,16 @@ def voice_bot(
         # The device posts its offer to /api/offer?session_id=<device id>: the
         # runner passes that query parameter on, and drops the offer's requestData.
         device = runner_args.session_id or "unknown"
+        transport = await create_transport(runner_args, transport_params)
+        # The session is taken after the last await before take_voice: a lesson
+        # switch while the connection was set up gives it the new session.
         try:
             session = host.session
         except (LessonError, SessionRefused) as error:
             # No lesson was chosen and the default one cannot be given.
             logger.error(f"Session refused: {error}")
-            if connection := getattr(runner_args, "webrtc_connection", None):
-                await connection.disconnect()
+            await _hang_up(runner_args)
             return
-        transport = await create_transport(runner_args, transport_params)
         pipeline = session.pipeline(
             speech_to_speech(session),
             transport_in=transport.input(),
@@ -305,6 +310,10 @@ def voice_bot(
             await runner.cancel()
 
         await host.take_voice(device, runner)
+        if not host.has_voice(runner):
+            # The session ended, or another device took the voice, while this one took it.
+            await _hang_up(runner_args)
+            return
         await runner.add_workers(worker)
         try:
             await runner.run()
@@ -313,6 +322,11 @@ def voice_bot(
             host.release_voice(runner)
 
     return bot
+
+
+async def _hang_up(runner_args: RunnerArguments) -> None:
+    if connection := getattr(runner_args, "webrtc_connection", None):
+        await connection.disconnect()
 
 
 def serve(
