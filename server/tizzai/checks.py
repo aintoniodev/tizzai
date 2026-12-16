@@ -50,6 +50,50 @@ def unsignalled_sentences(trace: list[dict]) -> list[UnsignalledSentence]:
     return found
 
 
+@dataclass(frozen=True)
+class LateShape:
+    """A shape drawn after the start of a sentence that names it."""
+
+    shape: str
+    sentence: str
+    started_at: float
+    drawn_at: float
+
+    @property
+    def lag(self) -> float:
+        """How long after the sentence started the shape was drawn."""
+        return self.drawn_at - self.started_at
+
+
+def late_shapes(trace: list[dict]) -> list[LateShape]:
+    """Shapes drawn after the start of a sentence, in the same segment, that names them.
+
+    Sync asks that every shape a sentence names is drawn no later than the start of
+    that sentence. A sentence names a shape as in :func:`unsignalled_sentences`. Only
+    sentences of the segment visit in which the shape is drawn count: the opening
+    sentence, and a recap, name shapes on purpose with nothing to draw. A shape drawn
+    outside any segment is not checked.
+    """
+    found = []
+    said: list[dict] | None = None  # the sentences of the current segment visit
+    for event in _in_time_order(trace):
+        kind = event["type"]
+        if kind == "segment_started":
+            said = []
+        elif kind in ("segment_ended", "recap_started"):
+            said = None
+        elif kind == "tutor_sentence" and said is not None:
+            said.append(event)
+        elif kind == "board_op" and event["op"]["op"] == "add-shape" and said is not None:
+            shape = event["op"]["shape"]
+            naming = next((s for s in said if _names(s["text"], shape["label"])), None)
+            if naming is not None:
+                found.append(
+                    LateShape(shape["id"], naming["text"], naming["started_at"], event["t"])
+                )
+    return found
+
+
 def _in_time_order(trace: list[dict]) -> list[dict]:
     # A sentence is written when it ends; place it at the time it started.
     def when(event: dict) -> float:
