@@ -9,7 +9,8 @@ and ``seq`` (the journal sequence, starting at 1). Event types so far:
 - ``tutor_sentence``: ``text`` and ``started_at`` (when its first words arrived).
   Written once the sentence is complete, so ``t`` is when it ended. These are the
   words that left the session for the speaker: speech silenced by a pause is not
-  recorded. A sentence cut by an interruption is written, cut, when it is cut.
+  recorded. A sentence cut by an interruption is written, cut, when it is cut,
+  just before the ``interruption``.
 - ``model_markup``: ``text``, ``recovered``. Markup the model wrote into its speech
   instead of speaking, such as a tool call written as text or a stray ``<silent``
   (:mod:`tizzai.markup`). It is taken out of ``tutor_sentence``. ``recovered`` lists
@@ -84,11 +85,7 @@ from pathlib import Path
 from pipecat.frames.frames import (
     BotStartedSpeakingFrame,
     BotStoppedSpeakingFrame,
-    InterruptionFrame,
-    LLMFullResponseEndFrame,
     TranscriptionFrame,
-    TTSStoppedFrame,
-    TTSTextFrame,
     VADUserStartedSpeakingFrame,
     VADUserStoppedSpeakingFrame,
 )
@@ -165,52 +162,23 @@ def read_trace(path: Path | str) -> list[dict]:
 _SENTENCE_END = re.compile(r"[.!?…]['\"»)\]]*(?=\s|$)")
 
 
-class TraceObserver(BaseObserver):
-    """Writes what the tutor says and hears into the trace, as the frames pass.
+class TutorSentences:
+    """Joins the tutor's words into sentences and writes each to the trace as it ends.
 
     Gemini Live sends the tutor's words as transcription chunks with no word
-    timings (ADR-0001). This observer joins the chunks into sentences and stamps
-    each sentence with the time its first chunk arrived.
+    timings (ADR-0001). Each sentence is stamped with the time its first chunk
+    arrived. The session's speech gate feeds it, inline, the words it lets out to
+    the speaker and the end of each reply or interruption, so a sentence ends in
+    order with what the gate writes next, such as the interruption and the
+    board freezing.
     """
 
     def __init__(self, trace: Trace) -> None:
-        super().__init__()
         self._trace = trace
         self._sentence = ""
         self._sentence_started: float | None = None
 
-    async def on_push_frame(self, data: FramePushed) -> None:
-        frame = data.frame
-        if isinstance(frame, TTSTextFrame):
-            # The words the learner hears: those the session lets out to the speaker.
-            if getattr(data.source, "lets_speech_out", False):
-                self._add_words(frame.text, joined=frame.includes_inter_frame_spaces)
-            return
-        if not data.first_push:
-            return
-        elif isinstance(frame, (TTSStoppedFrame, LLMFullResponseEndFrame)):
-            self._end_sentence()
-        elif isinstance(frame, TranscriptionFrame):
-            self._trace.record("learner_said", text=frame.text)
-        elif data.direction == FrameDirection.UPSTREAM:
-            # Interruptions and speaking frames are pushed both ways; keep one.
-            return
-        elif isinstance(frame, InterruptionFrame):
-            self._end_sentence()
-            cause = "pause" if type(frame).__name__ == "PauseInterruptionFrame" else "learner"
-            self._trace.record("interruption", cause=cause)
-        elif isinstance(frame, VADUserStartedSpeakingFrame):
-            now = self._trace.now()
-            self._trace.record("learner_started_speaking", onset=round(now - frame.start_secs, 6))
-        elif isinstance(frame, VADUserStoppedSpeakingFrame):
-            now = self._trace.now()
-            self._trace.record("learner_stopped_speaking", end=round(now - frame.stop_secs, 6))
-        elif isinstance(frame, BotStartedSpeakingFrame):
-            self._trace.record("tutor_started_speaking")
-        elif isinstance(frame, BotStoppedSpeakingFrame):
-            self._trace.record("tutor_stopped_speaking")
-
-    def _add_words(self, text: str, *, joined: bool) -> None:
+    def add(self, text: str, *, joined: bool) -> None:
         now = self._trace.now()
         if self._sentence and not joined:
             text = " " + text
@@ -225,9 +193,10 @@ class TraceObserver(BaseObserver):
                 return
             self._sentence += text[: end.end()]
             text = text[end.end() :]
-            self._end_sentence()
+            self.end()
 
-    def _end_sentence(self) -> None:
+    def end(self) -> None:
+        """The reply ended or was cut: write what is left of the sentence."""
         text = self._sentence.strip()
         if text:
             self._trace.record(
@@ -235,3 +204,34 @@ class TraceObserver(BaseObserver):
             )
         self._sentence = ""
         self._sentence_started = None
+
+
+class TraceObserver(BaseObserver):
+    """Writes what the learner says, and when either voice starts and stops, as the frames pass.
+
+    The tutor's words are written by the speech gate (:class:`TutorSentences`).
+    """
+
+    def __init__(self, trace: Trace) -> None:
+        super().__init__()
+        self._trace = trace
+
+    async def on_push_frame(self, data: FramePushed) -> None:
+        frame = data.frame
+        if not data.first_push:
+            return
+        elif isinstance(frame, TranscriptionFrame):
+            self._trace.record("learner_said", text=frame.text)
+        elif data.direction == FrameDirection.UPSTREAM:
+            # Speaking frames are pushed both ways; keep one.
+            return
+        elif isinstance(frame, VADUserStartedSpeakingFrame):
+            now = self._trace.now()
+            self._trace.record("learner_started_speaking", onset=round(now - frame.start_secs, 6))
+        elif isinstance(frame, VADUserStoppedSpeakingFrame):
+            now = self._trace.now()
+            self._trace.record("learner_stopped_speaking", end=round(now - frame.stop_secs, 6))
+        elif isinstance(frame, BotStartedSpeakingFrame):
+            self._trace.record("tutor_started_speaking")
+        elif isinstance(frame, BotStoppedSpeakingFrame):
+            self._trace.record("tutor_stopped_speaking")

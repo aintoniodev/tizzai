@@ -27,6 +27,8 @@ from google.genai.types import (
     Transcription,
 )
 from pipecat.frames.frames import (
+    BotStartedSpeakingFrame,
+    BotStoppedSpeakingFrame,
     DataFrame,
     EndFrame,
     Frame,
@@ -47,6 +49,7 @@ from pipecat.frames.frames import (
     VADUserStartedSpeakingFrame,
     VADUserStoppedSpeakingFrame,
 )
+from pipecat.observers.base_observer import BaseObserver, FramePushed
 from pipecat.pipeline.pipeline import Pipeline
 from pipecat.pipeline.worker import PipelineWorker, ProcessorUnusablePolicy
 from pipecat.processors.aggregators.llm_context import LLMContext
@@ -63,7 +66,7 @@ from tizzai.config import FREE_TIER_MODELS, Config
 from tizzai.gemini import gemini_live
 from tizzai.host import SessionHost
 from tizzai.lesson import Lesson
-from tizzai.session import Session
+from tizzai.session import Session, SpeechGate
 
 FAKE_MODEL = "fake-s2s"
 
@@ -166,18 +169,22 @@ def go_back(text: str, to: str | None = None) -> Utterance:
 @dataclass(frozen=True)
 class Interrupt:
     utterance: Utterance
-    after: float
+    during: str
     seconds: float
 
 
-def interrupt(text: str | Utterance, *, after: float, seconds: float = 0.4) -> Interrupt:
-    """The learner starts speaking ``after`` seconds into the tutor's reply, for ``seconds``.
+def interrupt(text: str | Utterance, *, during: str, seconds: float = 0.4) -> Interrupt:
+    """The learner starts speaking as the tutor starts the sentence that begins with
+    ``during``, and speaks for ``seconds``.
 
-    A :func:`skip` or :func:`go_back` said this way moves the lesson instead of
-    being answered.
+    The fake notices the learner a little later (``detect_seconds``) and cuts that
+    sentence off, so it must last longer than that after its first words. Tied to
+    a sentence rather than to a time, the cut falls in the same place however
+    loaded the machine is. A :func:`skip` or :func:`go_back` said this way moves
+    the lesson instead of being answered.
     """
     utterance = text if isinstance(text, Utterance) else Utterance(text)
-    return Interrupt(utterance, after, seconds)
+    return Interrupt(utterance, during, seconds)
 
 
 @dataclass(frozen=True)
@@ -212,6 +219,82 @@ class LearnerSpeech(DataFrame):
 
     utterance: Utterance = field(default_factory=lambda: Utterance(""))
     seconds: float = 0.0
+    cut_in: "_CutIn | None" = None  # set when the learner cuts into a sentence
+
+
+@dataclass(frozen=True)
+class _CutIn:
+    """The learner cuts into the sentence that begins with ``sentence``.
+
+    The fake holds that sentence after its first words until the learner has
+    started, and the learner starts once the tutor's voice is playing. So the
+    learner starts while the tutor is heard, and the rest of the sentence lasts
+    from then on: the fake notices the learner and cuts in that sentence however
+    slow the machine is.
+    """
+
+    sentence: str
+    saying: asyncio.Future  # the tutor has started the sentence
+    spoke: asyncio.Future  # the learner has started speaking
+
+
+@dataclass
+class _Traced(DataFrame):
+    """Test-only: follows what the fake pushed; once the trace has seen it, so has the rest.
+
+    The session writes a tool call the moment the fake makes it, but the tutor's
+    words only once they pass the speech gate, a few processors on, and the
+    learner's once the trace observer gets to them, from a queue. Under load
+    those lags outgrow the fake's pauses and put its next call before words it
+    said first.
+    """
+
+    seen: asyncio.Future | None = None
+
+
+class _TracedTap(BaseObserver):
+    """The session's observers, on one queue, telling the fake when they have seen its words.
+
+    A :class:`_Traced` frame comes after the words the fake pushed before it, so
+    once it has gone through the observers, those words are in the trace: the
+    tutor's when the speech gate lets the frame out (the gate writes them as it
+    passes them), the learner's when the fake first pushes it upstream.
+    """
+
+    def __init__(self, observers: list[BaseObserver]) -> None:
+        super().__init__()
+        self._observers = observers
+
+    async def setup(self, task_manager) -> None:
+        await super().setup(task_manager)
+        for observer in self._observers:
+            await observer.setup(task_manager)
+
+    async def cleanup(self) -> None:
+        for observer in self._observers:
+            await observer.cleanup()
+        await super().cleanup()
+
+    async def on_pipeline_started(self) -> None:
+        for observer in self._observers:
+            await observer.on_pipeline_started()
+
+    async def on_processor_setup(self, data) -> None:
+        for observer in self._observers:
+            await observer.on_processor_setup(data)
+
+    async def on_process_frame(self, data) -> None:
+        for observer in self._observers:
+            await observer.on_process_frame(data)
+
+    async def on_push_frame(self, data: FramePushed) -> None:
+        for observer in self._observers:
+            if data.first_push or observer.observe_every_push:
+                await observer.on_push_frame(data)
+        frame = data.frame
+        if isinstance(frame, _Traced) and not frame.seen.done():
+            if data.direction == FrameDirection.UPSTREAM or isinstance(data.source, SpeechGate):
+                frame.seen.set_result(None)
 
 
 @dataclass(frozen=True)
@@ -287,6 +370,9 @@ class FakeTutor(LLMService):
         self._segment: str | None = None
         self._learner_asked = False  # the next go_to_segment is one the learner asked for
         self._results: dict[str, asyncio.Future] = {}
+        self._cut_ins: list[_CutIn] = []
+        self._voice_on = asyncio.Event()  # the device is playing the tutor's voice
+        self._told = asyncio.Event()  # the session has told the tutor something
         self._reply_task: asyncio.Task | None = None
         self._left: list[Say | Call | _Missed] = []  # the reply in progress, steps not done yet
         self._cut: list[Say | Call | _Missed] | None = None  # what an interruption cut, to resume
@@ -295,6 +381,9 @@ class FakeTutor(LLMService):
         self._started = False
         self._calls = 0
         self.turns_done: asyncio.Queue[None] = asyncio.Queue()
+        # Set by run_headless_session, which taps the observers: each sentence and
+        # each learner's words are in the trace before the fake goes on.
+        self.waits_for_trace = False
 
     def service_metadata_frame(self) -> LLMServiceMetadataFrame:
         # Like Gemini Live: a realtime service that detects the learner's turns
@@ -312,6 +401,7 @@ class FakeTutor(LLMService):
             self.create_task(self._hear(frame))
         elif isinstance(frame, LLMMessagesAppendFrame):
             self.notes.extend(str(m.get("content", "")) for m in frame.messages)
+            self._told.set()
             await self.push_frame(frame, direction)
             if frame.run_llm:
                 # Gemini answers once nobody is talking; the fake answers at once.
@@ -320,6 +410,10 @@ class FakeTutor(LLMService):
             await self._cancel_reply()
             await self.push_frame(frame, direction)
         else:
+            if isinstance(frame, BotStartedSpeakingFrame):
+                self._voice_on.set()
+            elif isinstance(frame, BotStoppedSpeakingFrame):
+                self._voice_on.clear()
             await self.push_frame(frame, direction)
 
     async def push_frame(self, frame: Frame, direction: FrameDirection = FrameDirection.DOWNSTREAM):
@@ -330,16 +424,33 @@ class FakeTutor(LLMService):
                 waiting.set_result(frame.result)
         await super().push_frame(frame, direction)
 
+    def cut_in(self, sentence: str) -> _CutIn:
+        """The learner will cut into the next sentence that begins with ``sentence``."""
+        loop = asyncio.get_running_loop()
+        cut_in = _CutIn(sentence, loop.create_future(), loop.create_future())
+        self._cut_ins.append(cut_in)
+        return cut_in
+
     async def _hear(self, speech: LearnerSpeech) -> None:
+        if cut_in := speech.cut_in:
+            await cut_in.saying
+            await self._voice_on.wait()
         # The microphone's voice detection marks when the learner starts and stops.
         await self.broadcast_frame(VADUserStartedSpeakingFrame)
+        if cut_in:
+            cut_in.spoke.set_result(None)
         heard = asyncio.get_running_loop().time()
         if self._reply_task:
             await asyncio.sleep(self._detect_seconds)
             if self._reply_task:  # still replying: the learner cuts it off
+                self._told.clear()
                 await self._cancel_reply()
                 self._cut_by_learner = True
                 await self.broadcast_interruption()
+                # The learner is still speaking when the session takes the cut and
+                # tells the tutor what the question is about, however late the cut
+                # came on a busy machine.
+                await self._told.wait()
         rest = speech.seconds - (asyncio.get_running_loop().time() - heard)
         await asyncio.sleep(max(rest, 0))
         await self.broadcast_frame(VADUserStoppedSpeakingFrame)
@@ -348,6 +459,7 @@ class FakeTutor(LLMService):
             TranscriptionFrame(utterance.text, user_id="learner", timestamp=""),
             FrameDirection.UPSTREAM,
         )
+        await self._traced(FrameDirection.UPSTREAM)
         await asyncio.sleep(self._answer_seconds)
         if self._cut is not None and self._cut_by_learner:
             if utterance.intent in ("skip", "go_back"):
@@ -422,8 +534,13 @@ class FakeTutor(LLMService):
     async def _play(self) -> None:
         try:
             await self._play_steps()
-        finally:
             self._reply_task = None
+            # The reply is over once the trace has all of it: what comes next (the
+            # learner's words, a mark on the board) is recorded after it.
+            await self._traced(FrameDirection.DOWNSTREAM)
+        finally:
+            if self._reply_task is asyncio.current_task():
+                self._reply_task = None
             self.turns_done.put_nowait(None)
 
     async def _play_steps(self) -> None:
@@ -433,6 +550,10 @@ class FakeTutor(LLMService):
         await self.push_frame(TTSStartedFrame())
         while self._left:
             step = self._left[0]
+            if isinstance(step, (Call, _Missed)):
+                # The session records a call the moment it is made: first let the
+                # trace take the words said before it.
+                await self._traced(FrameDirection.DOWNSTREAM)
             if isinstance(step, _Missed):
                 result = await self._call(tutor.ANSWER_MISSED, {"segment_id": self._segment})
                 self._left[1:1] = _steps_in(result.get("steps", ""), self._sentence_seconds)
@@ -480,6 +601,9 @@ class FakeTutor(LLMService):
     async def _speak(self, step: Say) -> None:
         # Gemini Live sends the words in chunks of a few words, spaces included,
         # each with its audio.
+        cut_in = next((c for c in self._cut_ins if step.text.startswith(c.sentence)), None)
+        if cut_in:
+            self._cut_ins.remove(cut_in)
         words = step.text.split(" ")
         chunks = [" ".join(words[i : i + 3]) for i in range(0, len(words), 3)]
         seconds = step.seconds / len(chunks)
@@ -489,7 +613,18 @@ class FakeTutor(LLMService):
             frame.includes_inter_frame_spaces = True
             await self.push_frame(frame)
             await self.push_frame(_voice(seconds))
+            if cut_in and i == 0:
+                cut_in.saying.set_result(None)
+                await cut_in.spoke
             await asyncio.sleep(seconds)
+
+    async def _traced(self, direction: FrameDirection) -> None:
+        """Wait until the trace has what the fake pushed ``direction`` so far."""
+        if not self.waits_for_trace:
+            return
+        seen = asyncio.get_running_loop().create_future()
+        await self.push_frame(_Traced(seen=seen), direction)
+        await seen
 
 
 SAMPLE_RATE = 16000
@@ -544,6 +679,16 @@ class HeadlessDevice(BaseOutputTransport):
             )
         )
         self.messages: list[dict] = []
+        # Seconds of the tutor's voice played while the learner was speaking.
+        self.voice_over_learner = 0.0
+        self._learner_speaking = False
+
+    async def process_frame(self, frame: Frame, direction: FrameDirection) -> None:
+        if isinstance(frame, VADUserStartedSpeakingFrame):
+            self._learner_speaking = True
+        elif isinstance(frame, VADUserStoppedSpeakingFrame):
+            self._learner_speaking = False
+        await super().process_frame(frame, direction)
 
     async def start(self, frame: StartFrame) -> None:
         await super().start(frame)
@@ -553,7 +698,10 @@ class HeadlessDevice(BaseOutputTransport):
         self.messages.append(frame.message)
 
     async def write_audio_frame(self, frame: OutputAudioRawFrame) -> bool:
-        await asyncio.sleep(len(frame.audio) / (frame.sample_rate * 2 * frame.num_channels))
+        seconds = len(frame.audio) / (frame.sample_rate * 2 * frame.num_channels)
+        if self._learner_speaking:
+            self.voice_over_learner += seconds
+        await asyncio.sleep(seconds)
         return True
 
     def board_ops(self) -> list[dict]:
@@ -584,9 +732,12 @@ async def run_headless_session(
     """
     session = Session(lesson, trace_dir=trace_dir, model=FAKE_MODEL)
     tutor_service.instructions = session.instructions()
+    tutor_service.waits_for_trace = True
     device = HeadlessDevice()
     pipeline: Pipeline = session.pipeline(tutor_service, transport_out=device)
-    worker = PipelineWorker(pipeline, observers=session.observers(), cancel_on_idle_timeout=False)
+    worker = PipelineWorker(
+        pipeline, observers=[_TracedTap(session.observers())], cancel_on_idle_timeout=False
+    )
     started = asyncio.Event()
 
     @worker.event_handler("on_pipeline_started")
@@ -612,8 +763,8 @@ async def run_headless_session(
         for said in learner.says:
             if isinstance(said, Interrupt):
                 # Into the reply in progress, which the interruption ends; the answer follows.
-                await asyncio.sleep(said.after)
-                await worker.queue_frame(LearnerSpeech(said.utterance, said.seconds))
+                cut_in = tutor_service.cut_in(said.during)
+                await worker.queue_frame(LearnerSpeech(said.utterance, said.seconds, cut_in))
                 await reply_ended()
                 replies += 1
             elif isinstance(said, Press):
@@ -745,8 +896,9 @@ class _FakeLiveConnection:
     ``interrupted`` and drops the rest of the tutor's turn, as Gemini does.
     """
 
-    def __init__(self, steps: list[Step], played: asyncio.Event) -> None:
+    def __init__(self, steps: list[Step], played: asyncio.Event, settle) -> None:
         self._steps = list(steps)
+        self._settle = settle
         self._asked = asyncio.Event()
         self._in_turn = False
         self._barged_in = False
@@ -762,6 +914,8 @@ class _FakeLiveConnection:
                 continue
             step = self._steps.pop(0)
             if isinstance(step, Drop):
+                # The words sent before the drop reached the learner before it.
+                await self._settle()
                 self._played.set()
                 raise _connection_dropped()
             if isinstance(step, Pause):
@@ -812,6 +966,10 @@ class _FakeLiveConnection:
         pass
 
 
+async def _settled() -> None:
+    pass
+
+
 def _connection_dropped() -> Exception:
     """What google-genai raises when the Live socket closes with an error."""
     try:
@@ -835,6 +993,8 @@ class FakeGeminiLive:
         self.connections: list[_FakeLiveConnection] = []
         self.played = asyncio.Event()  # the last connection has played its steps
         self._played_each: list[asyncio.Event] = []
+        # Set by the harness: waits until the trace has what the session got so far.
+        self.settle = _settled
 
     async def connection_played(self, index: int) -> None:
         """Wait until connection ``index`` has been opened and has played its steps."""
@@ -866,7 +1026,9 @@ class FakeGeminiLive:
         self.configs.append(config)
         steps = self._scripts[index] if index < len(self._scripts) else []
         last = index >= len(self._scripts) - 1
-        connection = _FakeLiveConnection(steps, self.played if last else asyncio.Event())
+        connection = _FakeLiveConnection(
+            steps, self.played if last else asyncio.Event(), lambda: self.settle()
+        )
         self._played_each.append(connection._played)
         self.connections.append(connection)
         if last and not steps:
@@ -909,10 +1071,19 @@ async def run_offline_live_session(
     device = HeadlessDevice()
     worker = PipelineWorker(
         session.pipeline(service, transport_out=device),
-        observers=session.observers(),
+        observers=[_TracedTap(session.observers())],
         cancel_on_idle_timeout=False,
         processor_unusable_policy=ProcessorUnusablePolicy.END,
     )
+
+    async def settled() -> None:
+        # Queued at the top of the pipeline, it passes the service after the words
+        # the service has pushed so far.
+        seen = asyncio.get_running_loop().create_future()
+        await worker.queue_frame(_Traced(seen=seen))
+        await seen
+
+    gemini.settle = settled
 
     @worker.event_handler("on_pipeline_started")
     async def _started(worker, frame):
