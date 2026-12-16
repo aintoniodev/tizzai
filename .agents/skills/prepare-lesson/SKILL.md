@@ -15,11 +15,13 @@ You need from the user: **the topic**, **the sources** (files, links, notes, or 
   Run `uv run tizzai-check --private-folder`. It prints the folder; write the file there and nowhere else, not even a draft inside the repository. If it fails, stop and tell the user to set `TIZZAI_PRIVATE_LESSONS` in `.env` to a folder outside the repository (ADR-0004).
 - **Public** otherwise: `lessons/<id>.yaml`. No company names, no internal data, no personal data.
 
+**Source files.** When the user gives sources as files (a book, a paper, a PDF), the lesson is private, and it cites them (section 3). Put each source's text, as UTF-8 plain text, in the private folder, for example `<folder>/fuentes/<source id>.txt`; convert a PDF with `pdftotext <file>.pdf <folder>/fuentes/<id>.txt`. Never copy a source into the repository, not even for a moment. A public lesson has no source files and no quotes.
+
 The file name is the lesson id: short, lowercase, ASCII, words joined by `-` (`validar-un-juez`). An id must not repeat one in `lessons/` or the private folder. To regenerate a lesson, overwrite its file.
 
 ## 2. Read the sources and plan
 
-1. Read every source. Note each claim you will teach and which source backs it. Do not teach what no source backs; if you must, say so to the user.
+1. Read every source. Note each claim you will teach, which source backs it and, when the source is a file, the exact passage that says it. Do not teach what no source backs; if you must, say so to the user.
 2. Write the **narrative thread**: one sentence that says where the lesson goes. The tutor opens with it.
 3. Cut the topic into **3 to 6 segments**. Each carries **one idea**, stated in one sentence, and follows from the one before, so the lesson reads as one story. If an idea needs "and also", it is two segments.
 
@@ -32,7 +34,9 @@ The file name is the lesson id: short, lowercase, ASCII, words joined by `-` (`v
 - `hints`: two, from gentle to strong. Each points the learner towards the idea without saying it. A hint that contains the answer is not a hint.
 - `another_way`: the same idea explained another way, with a new drawing, for a learner who missed the check question twice. Its own `shapes` (at least one, new ids, placed in free space, for example to the right of the main drawing) and its own `script`, where every one of its shapes is named. Use a different angle: an everyday analogy or a worked example with small numbers. It may explain the idea, but it must not read out the answer to the check question word for word.
 
-Write in **your own words**. Never copy a sentence from a source, nor follow one sentence by sentence; quote nothing in the lesson. Use « » for quotation marks, never `"`.
+Write in **your own words**. Never copy a sentence from a source into what the tutor says, nor follow one sentence by sentence. Use « » for quotation marks, never `"`.
+
+**Citations (private lessons with source files only).** On every sentence that makes a claim, in the script or in the `another_way`, add `cites`: the source's `id` and a `quote` copied verbatim from its file, the shortest passage that backs the claim (one sentence or less is typical), plus `where` (chapter or page) when you know it. Every segment cites at least one quote. Copy the quote exactly: same words, order, case and punctuation, whole words. Spacing, line breaks, the style of quotation marks and dashes, and line-end hyphenation do not matter. A quote is one unbroken passage; to skip words in between, cite two quotes. The tutor never sees the quotes; they let `tizzai-check` prove each claim is in the source. Write `cites` in block style, as in section 4, and put each quote in single quotes (`quote: '…'`, doubling any `'` inside): a quote's own `:`, `,`, `?` or `#` would otherwise break the YAML.
 
 ## 4. The format
 
@@ -67,7 +71,23 @@ sources:                                   # at least one; what the lesson is ba
     url: https://…                          # optional; only a link you have seen
 ```
 
-No other fields exist; a misspelt field is an error. `lessons/validar-un-juez.yaml` is a full example.
+A private lesson with source files also gives each source an `id` and its `file`, and cites on its script lines:
+
+```yaml
+    script:
+      - say: Antes de usar un juez, lo comparas con etiquetas humanas.
+        names: casos
+        cites:                             # the verbatim passages that back this claim
+          - source: libro                  # a source id
+            quote: '<passage copied exactly from the source file>'
+            where: capítulo 3              # optional
+sources:
+  - id: libro                              # short, used by cites
+    title: <the source's title>
+    file: fuentes/libro.txt                # UTF-8 text, relative to the private folder
+```
+
+No other fields exist; a misspelt field is an error. `cites` and `file` never appear in a public lesson. `lessons/validar-un-juez.yaml` is a full example.
 
 ## 5. Check, and fix until it passes
 
@@ -76,7 +96,7 @@ uv run tizzai-check lessons/<id>.yaml              # public
 uv run tizzai-check --private <folder>/<id>.yaml   # private: also refuses a path inside the repository
 ```
 
-It prints `ok <id> (<path>)` or every problem at once. Fix them all and run it again until it prints `ok`. A lesson that fails is never done.
+It prints `ok <id> (<path>)` or every problem at once. Fix them all and run it again until it prints `ok`. A lesson that fails is never done. For a quote it cannot find, copy the passage again from the source file; never edit the source file to fit the quote, and never drop a citation to make the check pass: if no passage backs the claim, change or drop the claim.
 
 Then read the file once more against what the checker cannot see:
 
@@ -84,9 +104,10 @@ Then read the file once more against what the checker cannot see:
 - [ ] The tutor's sentences are short and sound spoken.
 - [ ] Each check question asks the learner to explain, and no hint gives the answer away.
 - [ ] Each another way explains the idea from a new angle, with a new drawing.
-- [ ] Every claim is backed by a listed source; nothing is copied.
+- [ ] Every claim is backed by a listed source; the tutor's sentences copy nothing.
+- [ ] With source files, every claim cites the passage that says it, and that passage really says it (the checker only proves the words are there).
 - [ ] A public lesson names no company and holds no internal data.
 
 ## 6. Report
 
-Tell the user the file's path, the `tizzai-check` output, and what they should review (the Spanish, the facts, the drawing layout). Do not commit unless asked; never commit a private lesson. The lesson appears in the board's picker at the next load; to try it, pick it there.
+Tell the user the file's path, where the source files went, the `tizzai-check` output, and what they should review (the Spanish, the facts, the drawing layout). Do not commit unless asked; never commit a private lesson. The lesson appears in the board's picker at the next load; to try it, pick it there.

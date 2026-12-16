@@ -113,7 +113,9 @@ Private lessons live in a folder outside the repository (ADR-0004). Point Tizzai
 TIZZAI_PRIVATE_LESSONS=~/tizzai-private-lessons
 ```
 
-A folder inside the repository is refused. `TIZZAI_LESSON` names the lesson given when the board does not choose one (default `juez-en-dos-trazos`).
+A folder inside the repository is refused.
+
+A private lesson can back each claim with a verbatim quote from its source. Put the source's text (UTF-8, e.g. converted from a PDF with `pdftotext`) in the private folder, give the source an `id` and its `file` (relative to the folder), and add `cites: [{source, quote, where}]` to the sentence. `tizzai-check` then fails the lesson if a quote is not in the file. Matching ignores spacing and line breaks, the style of quotation marks and dashes, ligatures and line-end hyphenation, but not words, case or punctuation (see [`server/tizzai/quotes.py`](server/tizzai/quotes.py)). Public lessons quote nothing, and the tutor never sees the quotes. `TIZZAI_LESSON` names the lesson given when the board does not choose one (default `juez-en-dos-trazos`).
 
 Every session writes its trace, one JSON event per line, to `sessions/`, which git does not track.
 

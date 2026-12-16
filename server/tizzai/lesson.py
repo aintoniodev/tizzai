@@ -15,6 +15,10 @@ A lesson file is YAML. Its id is its file name without ``.yaml``::
           - say: Luego, un juez lee …
             names: juez                   # optional: the shape this sentence names;
                                           #   drawn just before the sentence
+            cites:                        # optional, private lessons only: the verbatim
+              - source: libro             #   quotes that back this sentence's claim;
+                quote: …                  #   `tizzai-check` finds each one in the
+                where: capítulo 3         #   source's file (where is optional)
         check_question: Con tus palabras, …  # closes the segment
         hints:                            # given instead of the answer (at least one)
           - Piensa en …
@@ -28,12 +32,19 @@ A lesson file is YAML. Its id is its file name without ``.yaml``::
       - title: Evals for AI Engineers     #   `tizzai-check` requires at least one)
         author: Shreya Shankar y Hamel Husain   # optional
         url: https://…                    # optional
+        id: libro                         # optional; needed to be cited
+        file: fuentes/libro.txt           # optional, private lessons only: the source's
+                                          #   UTF-8 text, relative to the private folder
 
 :func:`load_lesson` checks the file and refuses a broken lesson with every problem
 it found, so a broken lesson never reaches a session. Shape ids are unique across
 the lesson; a sentence may name a shape of its own segment or of an earlier one.
 The shapes of a segment's ``another_way`` belong to that segment too: its main
-script may not name them, since they are drawn only after a second miss.
+script may not name them, since they are drawn only after a second miss. A
+citation, on a line of the script or of the another way, must name a listed source;
+whether its quote is really in that source is checked by ``tizzai-check``
+(:mod:`tizzai.check`), which reads the private source files. The tutor is never given
+the quotes.
 """
 
 import re
@@ -49,8 +60,9 @@ _LESSON_FIELDS = ("title", "language", "thread", "segments", "sources")
 _SEGMENT_FIELDS = ("id", "idea", "shapes", "script", "check_question", "hints", "another_way")
 _ANOTHER_WAY_FIELDS = ("shapes", "script")
 _SHAPE_FIELDS = ("id", "kind", "label", "x", "y")
-_LINE_FIELDS = ("say", "names")
-_SOURCE_FIELDS = ("title", "author", "url")
+_LINE_FIELDS = ("say", "names", "cites")
+_CITE_FIELDS = ("source", "quote", "where")
+_SOURCE_FIELDS = ("id", "title", "author", "url", "file")
 
 
 class LessonError(Exception):
@@ -74,11 +86,21 @@ class Shape:
 
 
 @dataclass(frozen=True)
+class Cite:
+    """A verbatim quote from a source that backs a sentence's claim (private lessons only)."""
+
+    source: str
+    quote: str
+    where: str | None = None
+
+
+@dataclass(frozen=True)
 class Line:
-    """One sentence of a segment, and the shape it names, if any."""
+    """One sentence of a segment, the shape it names, if any, and the quotes that back it."""
 
     say: str
     names: str | None = None
+    cites: tuple[Cite, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -114,6 +136,8 @@ class Source:
     title: str
     author: str | None = None
     url: str | None = None
+    id: str | None = None
+    file: str | None = None
 
 
 @dataclass(frozen=True)
@@ -188,7 +212,14 @@ def _shapes(raw: list) -> tuple[Shape, ...]:
 
 
 def _script(raw: list) -> tuple[Line, ...]:
-    return tuple(Line(say=line["say"].strip(), names=line.get("names")) for line in raw)
+    return tuple(
+        Line(
+            say=line["say"].strip(),
+            names=line.get("names"),
+            cites=tuple(Cite(**cite) for cite in line.get("cites") or ()),
+        )
+        for line in raw
+    )
 
 
 def check_lesson(raw: dict) -> list[str]:
@@ -206,6 +237,7 @@ def check_lesson(raw: dict) -> list[str]:
         problems.append("the narrative thread must be one sentence")
 
     problems += _check_sources(raw.get("sources"))
+    source_ids = _source_ids(raw.get("sources"))
 
     segments = raw.get("segments")
     if not isinstance(segments, list) or not segments:
@@ -233,7 +265,7 @@ def check_lesson(raw: dict) -> list[str]:
         elif _sentences(idea) != 1:
             problems.append(f"{name} must state its idea in one sentence")
 
-        problems += _check_drawing(seg, name, defined)
+        problems += _check_drawing(seg, name, defined, source_ids)
 
         if not _text(seg.get("check_question")):
             problems.append(f"{name} has no check question")
@@ -247,11 +279,11 @@ def check_lesson(raw: dict) -> list[str]:
         else:
             where = f"the another_way of {name}"
             problems += _unknown_fields(another_way, _ANOTHER_WAY_FIELDS, where)
-            problems += _check_drawing(another_way, where, defined)
+            problems += _check_drawing(another_way, where, defined, source_ids)
     return problems
 
 
-def _check_drawing(raw: dict, name: str, defined: set[str]) -> list[str]:
+def _check_drawing(raw: dict, name: str, defined: set[str], source_ids: set[str]) -> list[str]:
     """The problems in what a segment, or its another way, draws and says."""
     problems = []
     shapes = raw.get("shapes")
@@ -273,7 +305,32 @@ def _check_drawing(raw: dict, name: str, defined: set[str]) -> list[str]:
         names = line.get("names")
         if names is not None and names not in defined:
             problems.append(f"{name} names shape {names!r}, which is not defined")
+        problems += _check_cites(line.get("cites"), name, source_ids)
     return problems
+
+
+def _check_cites(cites, segment: str, source_ids: set[str]) -> list[str]:
+    if cites is None:
+        return []
+    if not isinstance(cites, list) or not all(isinstance(c, dict) for c in cites):
+        return [f"{segment} has a sentence whose cites is not a list of quotes, each with a source"]
+    problems = []
+    for cite in cites:
+        problems += _unknown_fields(cite, _CITE_FIELDS, f"a citation in {segment}")
+        source = cite.get("source")
+        if source not in source_ids:
+            problems.append(f"{segment} cites source {source!r}, which the lesson does not list")
+        if not _text(cite.get("quote")):
+            problems.append(f"{segment} cites source {source!r} with no quote")
+        if "where" in cite and not _text(cite["where"]):
+            problems.append(f"{segment} cites source {source!r} and needs text for where")
+    return problems
+
+
+def _source_ids(sources) -> set[str]:
+    if not isinstance(sources, list):
+        return set()
+    return {s["id"] for s in sources if isinstance(s, dict) and _text(s.get("id"))}
 
 
 def _check_sources(sources) -> list[str]:
@@ -282,11 +339,16 @@ def _check_sources(sources) -> list[str]:
     if not isinstance(sources, list) or not all(isinstance(s, dict) for s in sources):
         return ["sources must be a list of sources, each with a title"]
     problems = []
+    ids: set[str] = set()
     for index, source in enumerate(sources, start=1):
         problems += _unknown_fields(source, _SOURCE_FIELDS, f"source {index}")
         if not _text(source.get("title")):
             problems.append(f"source {index} has no title")
-        for field in ("author", "url"):
+        if _text(source.get("id")):
+            if source["id"] in ids:
+                problems.append(f"source id {source['id']!r} is used twice")
+            ids.add(source["id"])
+        for field in ("id", "author", "url", "file"):
             if field in source and not _text(source[field]):
                 problems.append(f"source {index} needs text for {field}")
     return problems

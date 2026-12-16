@@ -6,7 +6,7 @@ Lessons are written to temporary folders here, as YAML text, the way an author w
 import textwrap
 
 import pytest
-from tizzai.lesson import LessonError, Source, load_lesson
+from tizzai.lesson import Cite, LessonError, Source, load_lesson
 
 GOOD = """\
 title: Una lección de prueba
@@ -248,3 +248,86 @@ def test_sources_must_be_a_list(tmp_path):
     assert problems_of(tmp_path, GOOD + "sources: un libro\n") == [
         "sources must be a list of sources, each with a title"
     ]
+
+
+# A sentence may cite the quotes that back its claim (#12). Whether a quote is really in
+# its source is `tizzai-check`'s job (test_check.py); a session only needs a well-formed file.
+
+CITED = (
+    GOOD.replace(
+        "      - say: El juez lee la respuesta.\n        names: juez\n",
+        "      - say: El juez lee la respuesta.\n        names: juez\n"
+        "        cites:\n"
+        "          - {source: libro, quote: El juez lee cada respuesta, where: capítulo 2}\n",
+    )
+    + "sources:\n  - {id: libro, title: Un libro de prueba, file: fuentes/libro.txt}\n"
+)
+
+
+def test_a_sentence_cites_a_quote_from_a_source(tmp_path):
+    lesson = load_lesson(write(tmp_path, CITED))
+    assert lesson.segments[1].script[0].cites == (
+        Cite(source="libro", quote="El juez lee cada respuesta", where="capítulo 2"),
+    )
+    assert lesson.sources == (
+        Source(title="Un libro de prueba", id="libro", file="fuentes/libro.txt"),
+    )
+
+
+def test_a_quote_from_a_source_the_lesson_does_not_list_is_rejected(tmp_path):
+    broken = CITED.replace("{source: libro,", "{source: otro,")
+    assert problems_of(tmp_path, broken) == [
+        "segment 'juez' cites source 'otro', which the lesson does not list"
+    ]
+
+
+def test_a_citation_without_a_quote_is_rejected(tmp_path):
+    broken = CITED.replace(" quote: El juez lee cada respuesta,", "")
+    assert problems_of(tmp_path, broken) == ["segment 'juez' cites source 'libro' with no quote"]
+
+
+def test_a_misspelt_citation_field_is_rejected(tmp_path):
+    broken = CITED.replace("where:", "donde:")
+    assert problems_of(tmp_path, broken) == [
+        "a citation in segment 'juez' has an unknown field 'donde'"
+    ]
+
+
+def test_citations_must_be_a_list(tmp_path):
+    broken = CITED.replace(
+        "          - {source: libro, quote: El juez lee cada respuesta, where: capítulo 2}\n",
+        "          libro\n",
+    )
+    assert problems_of(tmp_path, broken) == [
+        "segment 'juez' has a sentence whose cites is not a list of quotes, each with a source"
+    ]
+
+
+# A sentence of a segment's another way may cite quotes too: it makes claims as well.
+CITED_ANOTHER_WAY = CITED.replace(
+    "        - say: El juez pone un sello a la respuesta.\n          names: sello\n",
+    "        - say: El juez pone un sello a la respuesta.\n          names: sello\n"
+    "          cites:\n"
+    "            - {source: libro, quote: El juez sella la respuesta}\n",
+)
+
+
+def test_a_sentence_of_another_way_cites_a_quote_from_a_source(tmp_path):
+    lesson = load_lesson(write(tmp_path, CITED_ANOTHER_WAY))
+    assert lesson.segments[1].another_way.script[0].cites == (
+        Cite(source="libro", quote="El juez sella la respuesta"),
+    )
+
+
+def test_a_quote_of_another_way_from_a_source_the_lesson_does_not_list_is_rejected(tmp_path):
+    broken = CITED_ANOTHER_WAY.replace(
+        "{source: libro, quote: El juez sella", "{source: otro, quote: El juez sella"
+    )
+    assert problems_of(tmp_path, broken) == [
+        "the another_way of segment 'juez' cites source 'otro', which the lesson does not list"
+    ]
+
+
+def test_two_sources_with_the_same_id_are_rejected(tmp_path):
+    broken = CITED + "  - {id: libro, title: Otro libro}\n"
+    assert problems_of(tmp_path, broken) == ["source id 'libro' is used twice"]
