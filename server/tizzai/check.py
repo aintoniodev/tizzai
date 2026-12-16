@@ -26,7 +26,7 @@ from pathlib import Path
 
 from tizzai.config import REPO_ROOT, ConfigError, private_lessons_folder
 from tizzai.lesson import LessonError, check_lesson, lesson_id, read_lesson_file
-from tizzai.quotes import appears_in
+from tizzai.quotes import cited_quotes, quote_problems
 
 
 def problems_of(path: Path, private: bool = False) -> list[str]:
@@ -38,7 +38,8 @@ def problems_of(path: Path, private: bool = False) -> list[str]:
     problems = check_lesson(raw)
     if not problems:
         problems += _authoring_problems(raw)
-        problems += _quote_problems(path, raw)
+        problems += _citation_problems(path, raw)
+        problems += quote_problems(path, raw)
     if not raw.get("sources"):
         problems.append("the lesson lists no sources")
     repo = REPO_ROOT.resolve()
@@ -80,80 +81,19 @@ def _authoring_problems(raw: dict) -> list[str]:
     return problems
 
 
-def _quote_problems(path: Path, raw: dict) -> list[str]:
-    """Every cited quote that cannot be found in its source's file, in the private folder."""
-    cites = [
-        (seg["id"], cite)
-        for seg in raw["segments"]
-        for line in _script(seg)
-        for cite in line.get("cites") or ()
-    ]
-    has_files = any(source.get("file") for source in raw.get("sources") or ())
-    if not cites and not has_files:
-        return []
+def _citation_problems(path: Path, raw: dict) -> list[str]:
+    """Every segment that backs no claim with a quote, though the lesson's sources have files."""
     if REPO_ROOT.resolve() in path.resolve().parents:
-        return [
-            "a lesson in the repository quotes its sources; quotes belong only in private "
-            "lessons, and public ones stay in our own words (ADR-0004)"
-        ]
-    cited = {segment for segment, _ in cites}
-    problems = [
+        return []  # quote_problems refuses a lesson in the repository that has source files
+    if not any(source.get("file") for source in raw.get("sources") or ()):
+        return []
+    cited = {segment for segment, _ in cited_quotes(raw)}
+    return [
         f"segment {seg['id']!r} cites no quote, though the lesson's sources have files; "
         "back its claims with quotes"
         for seg in raw["segments"]
-        if has_files and seg["id"] not in cited
+        if seg["id"] not in cited
     ]
-    if not cites:
-        return problems
-    try:
-        folder = private_lessons_folder()
-    except ConfigError:
-        return problems + [
-            "the lesson quotes its sources, but TIZZAI_PRIVATE_LESSONS is not set, so the "
-            "quotes cannot be checked"
-        ]
-    sources = {s["id"]: s for s in raw["sources"] if "id" in s}
-    texts: dict[str, str | None] = {}
-    for segment, cite in cites:
-        source = sources[cite["source"]]
-        if source["id"] not in texts:
-            text, problem = _source_text(folder, source)
-            texts[source["id"]] = text
-            problems += [problem] if problem else []
-        text = texts[source["id"]]
-        if text is not None and not appears_in(cite["quote"], text):
-            problems.append(
-                f"segment {segment!r} quotes «{cite['quote'].strip()}», which is not "
-                f"in source {source['id']!r} ({source['file']})"
-            )
-    return problems
-
-
-def _source_text(folder: Path, source: dict) -> tuple[str | None, str | None]:
-    """A quoted source's text from the private folder, or the problem that stops reading it."""
-    name = source["id"]
-    file = source.get("file")
-    if file is None:
-        return None, f"source {name!r} is quoted but has no file to check the quotes against"
-    if Path(file).is_absolute() or ".." in Path(file).parts:
-        return None, (
-            f"source {name!r} names file {file}; source files must lie inside the private "
-            "lessons folder (ADR-0004)"
-        )
-    path = folder / file
-    resolved = path.resolve()  # follows links, so none can lead back into the repository
-    repo = REPO_ROOT.resolve()
-    if resolved == repo or repo in resolved.parents:
-        return None, (
-            f"source {name!r} leads into the repository; source files must lie outside it "
-            "(ADR-0004)"
-        )
-    try:
-        return path.read_text(encoding="utf-8"), None
-    except FileNotFoundError:
-        return None, f"source {name!r} has no file {file} in the private lessons folder"
-    except (OSError, UnicodeDecodeError) as error:
-        return None, f"source {name!r} cannot be read as UTF-8 text ({file}): {error}"
 
 
 def main(argv: list[str] | None = None) -> int:

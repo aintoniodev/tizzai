@@ -5,12 +5,13 @@ These go through the server's real routes (FastAPI's test client), as the board 
 
 from pathlib import Path
 
+import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from tizzai.bot import lesson_routes
 from tizzai.host import SessionHost, add_board_routes
 from tizzai.lessons import LessonCatalog
-from tizzai.session import Session
+from tizzai.session import Session, SessionRefused
 from tizzai.testing import FAKE_MODEL
 
 PUBLIC = Path(__file__).parents[2] / "lessons"
@@ -200,3 +201,112 @@ def test_a_mark_the_board_cannot_take_is_dropped_and_the_board_goes_on(tmp_path)
         assert ipad.receive_json()["seq"] == 2
 
     assert set(host.session.board.annotations) == {"lapiz-1"}
+
+
+# A private lesson that cites its source (#12). The source text is written for these tests.
+CITED_LESSON = """\
+title: Una lección citada
+language: es
+thread: Primero vemos la respuesta.
+segments:
+  - id: respuesta
+    idea: El modelo da una respuesta.
+    shapes:
+      - {id: respuesta, kind: rectangle, label: Respuesta, x: 100, y: 100}
+    script:
+      - say: Empezamos por la respuesta.
+        names: respuesta
+        cites:
+          - {source: libro, quote: Toda respuesta sale del modelo, where: capítulo 1}
+    check_question: Con tus palabras, ¿de dónde sale la respuesta?
+    hints:
+      - Mira el rectángulo.
+    another_way:
+      shapes:
+        - {id: modelo, kind: diamond, label: Modelo, x: 100, y: 400}
+      script:
+        - say: El modelo escribe la respuesta.
+          names: modelo
+          cites:
+            - {source: libro, quote: El modelo escribe cada respuesta, where: capítulo 2}
+sources:
+  - {id: libro, title: Un libro de prueba, file: fuentes/libro.txt}
+"""
+SOURCE_TEXT = """\
+Capítulo 1. Toda respuesta sale del modelo, palabra a palabra.
+Capítulo 2. El modelo escribe cada respuesta.
+"""
+
+
+def private_lesson(
+    tmp_path, monkeypatch, lesson: str = CITED_LESSON, source: str | None = SOURCE_TEXT
+):
+    """A private lessons folder outside the repository, with one cited lesson and its source."""
+    private = tmp_path / "privadas"
+    (private / "fuentes").mkdir(parents=True)
+    (private / "citada.yaml").write_text(lesson, encoding="utf-8")
+    if source is not None:
+        (private / "fuentes" / "libro.txt").write_text(source, encoding="utf-8")
+    monkeypatch.setenv("TIZZAI_PRIVATE_LESSONS", str(private))
+    return private
+
+
+def test_a_lesson_whose_quotes_are_in_its_source_starts(tmp_path, monkeypatch):
+    client, host = server(tmp_path, private_lesson(tmp_path, monkeypatch))
+
+    with client:
+        response = client.post("/api/session", json={"lesson": "citada"})
+
+    assert response.status_code == 200
+    assert host.session.lesson.id == "citada"
+
+
+def test_a_lesson_whose_quote_is_not_in_its_source_is_refused_and_the_session_goes_on(
+    tmp_path, monkeypatch
+):
+    broken = CITED_LESSON.replace("El modelo escribe cada respuesta", "El modelo inventa")
+    client, host = server(tmp_path, private_lesson(tmp_path, monkeypatch, broken))
+
+    with client:
+        client.post("/api/session", json={"lesson": "validar-un-juez"})
+        response = client.post("/api/session", json={"lesson": "citada"})
+
+    assert response.status_code == 422
+    assert response.json()["problems"] == [
+        "segment 'respuesta' quotes «El modelo inventa», which is not in source 'libro' "
+        "(fuentes/libro.txt)"
+    ]
+    assert host.session.lesson.id == "validar-un-juez"
+
+
+def test_a_lesson_whose_source_file_is_missing_is_refused(tmp_path, monkeypatch):
+    """As tizzai-check does: a quote that cannot be checked is not taken as found."""
+    client, _ = server(tmp_path, private_lesson(tmp_path, monkeypatch, source=None))
+
+    with client:
+        response = client.post("/api/session", json={"lesson": "citada"})
+
+    assert response.status_code == 422
+    assert response.json()["problems"] == [
+        "source 'libro' has no file fuentes/libro.txt in the private lessons folder"
+    ]
+
+
+def test_the_default_lesson_with_a_broken_quote_is_refused(tmp_path, monkeypatch):
+    """The lesson TIZZAI_LESSON names is refused the same way when no device chose one."""
+    broken = CITED_LESSON.replace("Toda respuesta sale del modelo", "Ninguna respuesta")
+    private = private_lesson(tmp_path, monkeypatch, broken)
+    catalog = LessonCatalog(PUBLIC, private)
+    host = SessionHost(
+        lambda lesson: Session(
+            catalog.path(lesson or "citada"), trace_dir=tmp_path / "sessions", model=FAKE_MODEL
+        )
+    )
+
+    with pytest.raises(SessionRefused) as refused:
+        _ = host.session
+
+    assert refused.value.problems == [
+        "segment 'respuesta' quotes «Ninguna respuesta», which is not in source 'libro' "
+        "(fuentes/libro.txt)"
+    ]

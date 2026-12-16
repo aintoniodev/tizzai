@@ -27,7 +27,15 @@ from pipecat.services.llm_service import FunctionCallParams, LLMService
 from tizzai import tutor
 from tizzai.annotation import describe
 from tizzai.board import Board, BoardError
-from tizzai.lesson import Lesson, LessonError, Segment, lesson_id, load_lesson
+from tizzai.lesson import (
+    Lesson,
+    LessonError,
+    Segment,
+    lesson_id,
+    load_lesson,
+    read_lesson_file,
+)
+from tizzai.quotes import quote_problems
 from tizzai.trace import Trace, TraceObserver
 
 
@@ -40,11 +48,20 @@ class SessionRefused(Exception):
         self.trace_path = trace_path
 
 
+def _load_checked(path: Path) -> Lesson:
+    """A lesson file, loaded once its cited quotes are found in its sources (#12)."""
+    lesson = load_lesson(path)
+    if problems := quote_problems(path, read_lesson_file(path)):
+        raise LessonError(lesson.id, problems)
+    return lesson
+
+
 class Session:
     def __init__(self, lesson: Lesson | Path, *, trace_dir: Path, model: str) -> None:
         """A session of a lesson, given as its file or as a lesson already loaded.
 
-        A broken lesson file is refused before the session starts: the trace
+        A broken lesson file, or one whose cited quote is not in its source, is
+        refused before the session starts: the trace
         records ``session_refused`` with the checker's problems, and
         :class:`SessionRefused` is raised.
         """
@@ -53,7 +70,7 @@ class Session:
         else:
             self.trace = Trace.create(trace_dir, lesson_id(lesson))
             try:
-                lesson = load_lesson(lesson)
+                lesson = _load_checked(lesson)
             except LessonError as error:
                 self.trace.record("session_refused", lesson=error.lesson, problems=error.problems)
                 self.trace.close()
