@@ -68,3 +68,20 @@ _Avoid_: highlight
 
 **Annotation** (anotación):
 A mark the learner makes on the board.
+
+**Cut** (corte):
+The single protocol event that stops the tutor's output and freezes the board for an interruption or a pause.
+
+**Voice lease** (alquiler de voz):
+The session's grant of the microphone and speaker to one device at a time, fenced by an epoch.
+
+## Protocol
+
+**Live session protocol** (protocolo de sesión viva):
+The rules by which a session's devices identify themselves, receive causal board and voice events, and share one presentation clock.
+
+**Capability** (capacidad):
+A scoped permission a paired device holds: view the board, annotate it, control the lesson, or carry the voice.
+
+**Journal** (diario):
+A session's append-only causal history: its trace, with one sequence number per event.
