@@ -37,7 +37,8 @@ late one in its snapshot, and the tutor is told what it marks
     {"type": "annotate", "element": <Excalidraw element>}   # a new or changed mark
     {"type": "erase", "id": "<mark id>"}
 
-A mark the board cannot take, or one sent while no lesson is on, is dropped.
+A mark the board cannot take is dropped, and so is a button or a mark sent while
+no lesson is on: it opens none.
 """
 
 import asyncio
@@ -161,14 +162,13 @@ class SessionHost:
 
     async def receive(self, device: str, message: object) -> None:
         """A message from a device's board link: a button pressed, or a learner's mark."""
-        if isinstance(message, dict) and message.get("type") in BUTTONS:
-            await self.session.press(message["type"])
-            return
         session = self._session
         if session is None or not isinstance(message, dict):
             return
         try:
-            if message.get("type") == "annotate":
+            if message.get("type") in BUTTONS:
+                await session.press(message["type"])
+            elif message.get("type") == "annotate":
                 await session.annotate(message.get("element"), device=device)  # type: ignore[arg-type]
             elif message.get("type") == "erase":
                 await session.erase(str(message.get("id")), device=device)

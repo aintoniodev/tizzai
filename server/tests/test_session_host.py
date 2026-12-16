@@ -10,6 +10,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from tizzai.bot import lesson_routes
 from tizzai.host import SessionHost, add_board_routes
+from tizzai.lesson import LessonError
 from tizzai.lessons import LessonCatalog
 from tizzai.session import Session, SessionRefused
 from tizzai.testing import FAKE_MODEL
@@ -312,6 +313,31 @@ def test_a_mark_too_big_for_the_board_is_dropped_and_the_board_goes_on(tmp_path)
         assert ipad.receive_json()["seq"] == 2
 
     assert set(host.session.board.annotations) == {"lapiz-1"}
+
+
+def test_pause_or_resume_with_no_session_is_ignored_and_opens_no_lesson(tmp_path):
+    catalog = LessonCatalog(PUBLIC, None)
+
+    def new_session(lesson: str | None) -> Session:
+        if lesson is None:
+            raise LessonError("roto", ["the default lesson is broken"])
+        return Session(catalog.path(lesson), trace_dir=tmp_path / "sessions", model=FAKE_MODEL)
+
+    host = SessionHost(new_session)
+    app = FastAPI()
+    add_board_routes(app, host)
+    client = TestClient(app)
+
+    with client, client.websocket_connect("/api/board?device=ipad") as ipad:
+        [ipad.receive_json() for _ in range(3)]  # board, voice, lesson
+        ipad.send_json({"type": "pause"})
+        ipad.send_json({"type": "resume"})
+        client.post("/api/session", json={"lesson": "validar-un-juez"})
+
+        # The board link lived on: it gets the new session's board and lesson.
+        received = [ipad.receive_json() for _ in range(5)]
+        assert received[-2] == {"type": "board-snapshot", "seq": 0, "ops": []}
+        assert received[-1] == {"type": "lesson", "lesson": "validar-un-juez"}
 
 
 def test_any_device_can_pause_and_resume_the_lesson_with_its_button(tmp_path):
