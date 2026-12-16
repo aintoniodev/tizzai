@@ -71,6 +71,23 @@ curl -X POST http://localhost:7860/api/devices/revoke \
 
 If you set `TIZZAI_OWNER_TOKEN` in the environment, use that value instead. A revoked device's token and socket stop working, and any voice it still held hangs up; pair it again with a new link to bring it back.
 
+### Choosing the voice transport
+
+The voice normally goes over WebRTC, whose audio travels by UDP. Some browsers reach the laptop only through a TCP proxy: the board works there, but WebRTC's voice sticks at "connecting". For those, the voice can ride a WebSocket on the board's own address instead (`/api/voice`, [ADR-0007](docs/adr/0007-the-voice-can-ride-a-websocket.md)). It costs a little latency, and it can stutter on a lossy network.
+
+- `?voice=auto` (the default) tries WebRTC first, and moves to the WebSocket if WebRTC has not connected within 5 seconds.
+- `?voice=ws` always uses the WebSocket, for example http://localhost:5173/?voice=ws.
+- `?voice=webrtc` always uses WebRTC.
+
+Add the parameter to the board's address, or set the default for every device when you start the board:
+
+```sh
+cd web
+VITE_TIZZAI_VOICE=ws npm run dev
+```
+
+The parameter works with a pairing link too: `/?pair=<token>&voice=ws` pairs the device and uses the WebSocket voice on that page.
+
 ### On the iPad and other devices: HTTPS over Tailscale
 
 Browsers allow the microphone only in a secure context: `localhost`, or HTTPS. Other devices reach the laptop over [Tailscale](https://tailscale.com), which gives the board an HTTPS address on your private network (your tailnet). Nothing is exposed to the internet. Tailscale is only the transport adapter: identity, capabilities and the live protocol stay the same, and the HTTPS requirement for the microphone is unchanged.

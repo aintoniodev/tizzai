@@ -3,7 +3,6 @@ import { CaptureUpdateAction, Excalidraw } from "@excalidraw/excalidraw";
 import type { ExcalidrawElement } from "@excalidraw/excalidraw/element/types";
 import type { ExcalidrawImperativeAPI } from "@excalidraw/excalidraw/types";
 import "@excalidraw/excalidraw/index.css";
-import type { PipecatClient } from "@pipecat-ai/client-js";
 import {
   type BoardOp,
   BoardSequence,
@@ -25,7 +24,7 @@ import { fetchLessons, type LessonEntry, lessonLabel } from "./lessons";
 import { isAttached, liveLink, type LinkState } from "./liveLink";
 import { LEARNER_COLOR, LearnerMarks } from "./marks";
 import { StrokeLayer } from "./strokeLayer";
-import { voiceClient } from "./voice";
+import { tutorAudio, type Voice, type VoiceTransport, voiceClient } from "./voice";
 
 declare global {
   interface Window {
@@ -39,6 +38,8 @@ declare global {
       dropBoard: (ms: number) => void;
       /** Whether this device's microphone is live. */
       micLive: () => boolean;
+      tutorAudio: () => number;
+      voiceTransport: () => VoiceTransport | null;
       /** The paired device id. */
       readonly device: string;
       /** The measured offset from the client monotonic clock to the server protocol clock. */
@@ -272,7 +273,7 @@ function Board({ paired, onUnauthorized }: { paired: DeviceInfo; onUnauthorized:
   const lastFreeze = useRef(0); // the seq of the last freeze taken
   const [running, setRunning] = useState<string | null>(null); // the lesson the session gives
   const [asking, setAsking] = useState(false); // whether to end the running session for another lesson
-  const client = useRef<PipecatClient | null>(null);
+  const client = useRef<Voice | null>(null);
   const link = useRef<ReturnType<typeof liveLink> | null>(null);
   const deviceRef = useRef(device);
   deviceRef.current = device;
@@ -479,6 +480,8 @@ function Board({ paired, onUnauthorized }: { paired: DeviceInfo; onUnauthorized:
       idle: () => queued.current === 0 && pendingPresent.current.size === 0,
       dropBoard: (ms) => link.current?.drop(ms),
       micLive: () => client.current?.tracks().local.audio?.readyState === "live",
+      tutorAudio,
+      voiceTransport: () => client.current?.transport ?? null,
       get device() {
         return deviceRef.current;
       },
