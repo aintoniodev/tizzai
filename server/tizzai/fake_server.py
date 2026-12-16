@@ -5,14 +5,17 @@ real device does. Run it with::
 
     TIZZAI_FAKE_SESSION=web/tests/fake/session.yaml uv run python -m tizzai.fake_server --port 7869
 
-The session file names a folder of lessons (relative to the file), the default
-lesson, and the fake tutor's replies for each lesson; each voice connection plays
-the next reply of the session's lesson. Steps are ``{draw: <shape>}`` or
+The session file names a folder of lessons (relative to the file), optionally a
+folder of private lessons, which the server copies outside the repository and sets
+as ``TIZZAI_PRIVATE_LESSONS`` (ADR-0004), the default lesson, and the fake tutor's
+replies for each lesson; each voice connection plays the next reply of the session's
+lesson. Steps are ``{draw: <shape>}`` or
 ``{say: <text>, seconds: <audio length>}``. ``POST /api/test/reset`` ends the
 session; a new session starts its replies over.
 """
 
 import os
+import shutil
 import tempfile
 from pathlib import Path
 
@@ -36,7 +39,12 @@ def main() -> None:
 
     session_file = Path(os.environ["TIZZAI_FAKE_SESSION"]).resolve()
     spec = yaml.safe_load(session_file.read_text(encoding="utf-8"))
-    catalog = LessonCatalog(session_file.parent / spec["lessons"], None)
+    private = None
+    if spec.get("private"):
+        private = Path(tempfile.mkdtemp(prefix="tizzai-fake-private-")) / "lessons"
+        shutil.copytree(session_file.parent / spec["private"], private)
+        os.environ["TIZZAI_PRIVATE_LESSONS"] = str(private)
+    catalog = LessonCatalog(session_file.parent / spec["lessons"], private)
     replies = {
         lesson: [[_step(s) for s in reply] for reply in lesson_replies]
         for lesson, lesson_replies in spec["replies"].items()
