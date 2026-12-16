@@ -198,3 +198,22 @@ def test_a_shape_drawn_but_never_named_in_its_segment_is_reported():
     ]
 
     assert unnamed_shapes(trace) == [UnnamedShape("respuesta", "respuesta-y-juez", 1.1)]
+
+
+def test_an_interruption_counts_when_the_onset_estimate_falls_just_after_it():
+    # From a live run: Silero's onset estimate fell 6 ms after Gemini cut the tutor off.
+    trace = [
+        {"t": 1.10, "type": "segment_started", "segment": "respuesta-y-juez"},
+        {"t": 1.726, "type": "tutor_started_speaking"},
+        {"t": 4.773, "type": "interruption", "cause": "learner"},
+        {"t": 4.784, "type": "tutor_stopped_speaking"},
+        {"t": 4.979, "type": "learner_started_speaking", "onset": 4.779},
+        {"t": 9.215, "type": "learner_stopped_speaking", "end": 9.015},
+        {"t": 9.939, "type": "tutor_started_speaking"},
+    ]
+
+    [found] = interruptions(trace)
+
+    assert found.learner_started == 4.779
+    assert found.stop_latency == pytest.approx(0.005)
+    assert found.answer_latency == pytest.approx(0.924)

@@ -239,6 +239,10 @@ class Interruption:
 
 # How much later than an interruption the local voice detection may be sure the learner spoke.
 DETECTION = 1.0
+# How much later than an interruption the learner's onset may be put. The onset is an
+# estimate (when the local detection was sure, minus the speech it needed), and Gemini
+# has cut the tutor off a few milliseconds before it.
+ONSET_SLACK = 0.1
 
 
 def interruptions(trace: list[dict]) -> list[Interruption]:
@@ -246,7 +250,8 @@ def interruptions(trace: list[dict]) -> list[Interruption]:
 
     An interruption is an ``interruption`` event caused by the learner (not by a
     pause). It belongs to the ``learner_started_speaking`` with the latest onset
-    before it, which may be written up to :data:`DETECTION` seconds after it: the
+    before it (or up to :data:`ONSET_SLACK` after it), which may be written up to
+    :data:`DETECTION` seconds after it: the
     speech-to-speech service may cut the tutor off before the local voice
     detection is sure the learner speaks.
     """
@@ -270,7 +275,7 @@ def interruptions(trace: list[dict]) -> list[Interruption]:
             j
             for j, e in enumerate(trace)
             if e["type"] == "learner_started_speaking"
-            and e["onset"] <= event["t"]
+            and e["onset"] <= event["t"] + ONSET_SLACK
             and e["t"] <= event["t"] + DETECTION
         ]
         if not candidates:
