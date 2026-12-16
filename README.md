@@ -104,6 +104,26 @@ A folder inside the repository is refused. `TIZZAI_LESSON` names the lesson give
 
 Every session writes its trace, one JSON event per line, to `sessions/`, which git does not track.
 
+### Interruptions and pauses
+
+Speak while the tutor speaks and it goes quiet: Gemini Live's voice detection cuts its reply, the server stops the audio and every board freezes (a stroke being drawn ends at once). The tutor is told the current segment and the shape under the signal, answers by drawing over it, then goes on with the segment from the sentence it was saying. A question outside the lesson gets a short answer and a way back.
+
+To pause, say so ("para un momento") or press **Pausa** on any device; say "seguimos" or press **Seguir** to go on. While paused the board is frozen and the tutor stays silent.
+
+#### Manual check: real interruption times
+
+`uv run pytest -m live -s -k interruption` feeds a spoken question (Gemini reading it) as the microphone and prints the times. A real voice still needs a person:
+
+1. `uv run tizzai` and `cd web && npm run dev`; open http://localhost:5173, start **Un juez en dos trazos** and allow the microphone. Use headphones, so the tutor does not hear itself.
+2. While the tutor says its second sentence, ask out loud: "Perdona, ¿quién lee la respuesta?". The voice should stop and the board freeze at once; the tutor answers, signals the shape and goes back to the segment.
+3. Ask something outside the lesson ("¿cuál es la capital de Francia?"): a short answer, then the tutor goes back to the lesson.
+4. Say "para un momento": the tutor says a short okay and stays quiet, the board shows **En pausa**. Say "seguimos": it goes on. Do the same with the **Pausa** and **Seguir** buttons.
+5. Stop the server and time the session's trace (the newest file in `sessions/`):
+
+   ```sh
+   uv run python -c "import sys; from tizzai.checks import interruptions; from tizzai.trace import read_trace; [print(f'stop {i.stop_latency:.3f} s, answer {i.answer_latency:.3f} s, segment {i.segment} -> {i.resumed_segment}') for i in interruptions(read_trace(sys.argv[1]))]" sessions/<newest>.jsonl
+   ```
+
 ### Long sessions
 
 Gemini Live closes each connection after about 10 minutes. The server turns on context compression, and when Gemini says a connection will close (GoAway) it reconnects at the end of the tutor's reply with the latest session resumption handle. If a connection drops without warning, it reconnects with the handle at once. The board stays on the server, so it carries on as it was. Each reconnection shows in the trace as `connection_closing` and `reconnection` events.
@@ -118,12 +138,13 @@ cd web && npx playwright test   # the board on a laptop and an iPad-sized device
 
 The board tests start their own session server (port 7869) and Vite (port 5199). Set `TIZZAI_FAKE_SERVER_PORT` and `TIZZAI_WEB_PORT` to run several checkouts side by side.
 
-`tizzai.checks` holds the trace checks. `unsignalled_sentences(read_trace(path))` lists sentences that talk about a shape already on the board but start without a signal on it.
+`tizzai.checks` holds the trace checks. `unsignalled_sentences(read_trace(path))` lists sentences that talk about a shape already on the board but start without a signal on it. `interruptions(read_trace(path))` times each interruption: from the learner starting to speak to the tutor's voice stopping, and from the learner stopping to the answer starting (the event definitions are in `tizzai.trace`).
 
 The live tier spends free quota and never runs in CI. Run it by hand:
 
 ```sh
-uv run pytest -m live -s   # short real sessions on Gemini Live, no screen (one drops its connection mid-segment); prints the traces
+uv run pytest -m live -s   # short real sessions on Gemini Live, no screen (one drops its connection mid-segment,
+                           # one is interrupted by a spoken question); prints the traces
 # with the server running (uv run tizzai):
 cd web && npx playwright test -c playwright.live.config.ts   # real session over WebRTC, fake microphone
 ```
