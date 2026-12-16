@@ -485,3 +485,62 @@ async def test_two_wrong_answers_get_the_hint_then_the_other_way_from_the_server
     print(f"\nlearner said: {said}\nmisses: {misses}")
     assert misses[:2] == [1, 2], "a wrong answer did not go through answer_missed"
     assert any(e["type"] == "another_way" for e in trace)
+
+
+def _plain(text: str) -> str:
+    """Letters and digits only, without case or accents."""
+    import unicodedata
+
+    decomposed = unicodedata.normalize("NFKD", text.casefold())
+    return "".join(c for c in decomposed if c.isalnum() and not unicodedata.combining(c))
+
+
+async def test_a_question_outside_the_lesson_gets_a_short_answer_then_the_lesson_goes_on():
+    """The owner's rule: a short answer, at most two sentences, then back to the thread.
+
+    The question has a clear answer, so the tutor must not say «no lo sé».
+    """
+    from tizzai.checks import interruptions
+
+    config = load_config()
+    question = await spoken(config, "Perdona, ¿cuál es la capital de Francia?")
+    async with LiveSession() as live:
+        # Back in the lesson: a sentence that names one of its shapes.
+        lesson_lines = [_plain(shape.label) for s in live.lesson.segments for shape in s.shapes]
+
+        def back_to_the_lesson(trace) -> bool:
+            found = interruptions(trace)
+            return bool(found) and any(
+                e["type"] == "tutor_sentence"
+                and e["started_at"] > found[0].at
+                and any(line in _plain(e["text"]) for line in lesson_lines)
+                for e in trace
+            )
+
+        def into_the_segment(trace) -> bool:
+            in_segment = any(e["type"] == "segment_started" for e in trace)
+            said = any(e["type"] == "tutor_sentence" for e in trace)
+            return in_segment and said and live.tutor_speaking(trace)
+
+        assert await live.until(into_the_segment, 60), "the tutor never got into the segment"
+        live.say(question, "Perdona, ¿cuál es la capital de Francia?")
+        await live.until(back_to_the_lesson, 45)
+        await asyncio.sleep(2)
+
+    trace = live.trace()
+    found = interruptions(trace)
+    assert found, "the question did not interrupt the tutor"
+    first = found[0]
+    after = [e for e in trace if e["type"] == "tutor_sentence" and e["started_at"] > first.at]
+    lesson_at = next(
+        (i for i, e in enumerate(after) if any(line in _plain(e["text"]) for line in lesson_lines)),
+        None,
+    )
+    answer = [e["text"] for e in after[:lesson_at]]
+    print(f"\nanswer: {answer}\nthen: {[e['text'] for e in after[lesson_at:]]}")
+    print(f"answer latency: {first.answer_latency}")
+    assert lesson_at is not None, "the tutor did not go back to the lesson"
+    assert 1 <= len(answer) <= 2, f"the answer was not short: {answer}"
+    assert "paris" in _plain(" ".join(answer))
+    assert "nolose" not in _plain(" ".join(answer))
+    assert first.resumed_segment == first.segment
