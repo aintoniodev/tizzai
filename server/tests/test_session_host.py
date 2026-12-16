@@ -213,10 +213,10 @@ def test_a_confirmed_switch_ends_the_session_on_every_device_and_starts_the_new_
         assert response.json() == {"lesson": "validar-un-juez"}
         for device in (laptop, ipad):
             assert [device.receive_json() for _ in range(5)] == [
-                {"type": "board-snapshot", "seq": 0, "ops": []},
+                {"type": "board-snapshot", "session": None, "seq": 0, "ops": []},
                 {"type": "voice-device", "device": None},
                 {"type": "lesson", "lesson": None},
-                {"type": "board-snapshot", "seq": 0, "ops": []},
+                host.session.board.snapshot(),
                 {"type": "lesson", "lesson": "validar-un-juez"},
             ]
     assert voice.hung_up
@@ -248,7 +248,12 @@ def test_a_board_device_alone_sees_an_empty_board_and_starts_no_session(tmp_path
     client, host = server(tmp_path)
 
     with client.websocket_connect("/api/board?device=ipad") as ipad:
-        assert ipad.receive_json() == {"type": "board-snapshot", "seq": 0, "ops": []}
+        assert ipad.receive_json() == {
+            "type": "board-snapshot",
+            "session": None,
+            "seq": 0,
+            "ops": [],
+        }
         assert ipad.receive_json() == {"type": "voice-device", "device": None}
         assert ipad.receive_json() == {"type": "lesson", "lesson": None}
 
@@ -288,7 +293,13 @@ def test_every_device_gets_each_new_operation_once_in_order_and_a_late_one_the_s
     assert [op["op"] for op in live["laptop"]] == kinds
     assert [op["seq"] for op in live["laptop"]] == [1, 2, 3, 4, 5]
     assert live["ipad"] == live["laptop"]
-    assert snapshot == {"type": "board-snapshot", "seq": 5, "ops": live["laptop"]}
+    assert snapshot == {
+        "type": "board-snapshot",
+        "session": host.session.trace_path.stem,
+        "seq": 5,
+        "ops": live["laptop"],
+    }
+    assert {op["session"] for op in live["laptop"]} == {host.session.trace_path.stem}
 
 
 def pencil_mark(mark_id: str = "lapiz-1") -> dict:
@@ -399,7 +410,7 @@ def test_pause_or_resume_with_no_session_is_ignored_and_opens_no_lesson(tmp_path
 
         # The board link lived on: it gets the new session's board and lesson.
         received = [ipad.receive_json() for _ in range(5)]
-        assert received[-2] == {"type": "board-snapshot", "seq": 0, "ops": []}
+        assert received[-2] == host.session.board.snapshot()
         assert received[-1] == {"type": "lesson", "lesson": "validar-un-juez"}
 
 

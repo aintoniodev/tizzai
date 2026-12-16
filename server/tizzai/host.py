@@ -62,7 +62,7 @@ from tizzai.lesson import LessonError
 from tizzai.session import BUTTONS, Session, SessionRefused
 
 VOICE_DEVICE = "voice-device"
-EMPTY_BOARD = {"type": BOARD_SNAPSHOT, "seq": 0, "ops": []}
+EMPTY_BOARD = {"type": BOARD_SNAPSHOT, "session": None, "seq": 0, "ops": []}
 
 transport_params = {
     "webrtc": lambda: TransportParams(audio_in_enabled=True, audio_out_enabled=True),

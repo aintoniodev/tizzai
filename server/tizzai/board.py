@@ -37,6 +37,11 @@ operations (see :mod:`tizzai.host`)::
 
     {"type": "board-snapshot", "seq": 2, "ops": [<board-op 1>, <board-op 2>]}
 
+A session's board names it: ``session`` (the session's id) is in its snapshot and
+in every operation, and ``null`` in the empty board's snapshot when no session runs.
+Every session numbers its operations from 1, so after a lesson switch a device
+drops an operation of the old session still on its way.
+
 The snapshot is the operations applied so far, in order: a device rebuilds the
 board by applying them, without animation, then applies live operations from
 ``seq + 1`` on. Any operation added through :meth:`Board._append` (new tutor
@@ -78,7 +83,8 @@ class BoardError(ValueError):
 class Board:
     """The server's copy of the board: the operations applied so far, in order."""
 
-    def __init__(self) -> None:
+    def __init__(self, session: str | None = None) -> None:
+        self.session = session
         self.ops: list[dict] = []
         self.shapes: dict[str, Shape] = {}
         self.crossed_out: set[str] = set()
@@ -92,7 +98,7 @@ class Board:
         return len(self.ops)
 
     def snapshot(self) -> dict:
-        return {"type": BOARD_SNAPSHOT, "seq": self.seq, "ops": list(self.ops)}
+        return {"type": BOARD_SNAPSHOT, **self._of(), "seq": self.seq, "ops": list(self.ops)}
 
     def listen(self, listener: Callable[[dict], None]) -> None:
         """Call ``listener`` with each operation from now on, as it is applied."""
@@ -191,12 +197,15 @@ class Board:
             raise BoardError("the board is not frozen")
         return self._append({"op": "unfreeze"})
 
+    def _of(self) -> dict:
+        return {"session": self.session} if self.session is not None else {}
+
     def _require_shape(self, shape_id: str) -> None:
         if shape_id not in self.shapes:
             raise BoardError(f"shape {shape_id!r} is not on the board")
 
     def _append(self, op: dict) -> dict:
-        message = {"type": BOARD_OP, "seq": self.seq + 1, **op}
+        message = {"type": BOARD_OP, **self._of(), "seq": self.seq + 1, **op}
         self.ops.append(message)
         for listener in self._listeners:
             listener(message)

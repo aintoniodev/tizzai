@@ -42,6 +42,7 @@ async def test_a_signal_on_a_shape_reaches_the_device_and_the_trace(tmp_path):
 
     expected = {
         "type": "board-op",
+        "session": session.trace_path.stem,
         "seq": 2,
         "op": "signal",
         "shape_id": "respuesta",
@@ -66,7 +67,12 @@ async def test_clearing_the_signal_reaches_the_device_and_the_trace(tmp_path):
         tmp_path, draw("respuesta"), signal("respuesta"), say("Mira."), clear_signal()
     )
 
-    expected = {"type": "board-op", "seq": 3, "op": "clear-signal"}
+    expected = {
+        "type": "board-op",
+        "session": session.trace_path.stem,
+        "seq": 3,
+        "op": "clear-signal",
+    }
     assert session.device.board_ops()[-1] == expected
     assert traced_ops(trace)[-1] == expected
 
@@ -74,7 +80,13 @@ async def test_clearing_the_signal_reaches_the_device_and_the_trace(tmp_path):
 async def test_crossing_out_a_shape_reaches_the_device_and_the_trace(tmp_path):
     session, trace = await run(tmp_path, draw("juez"), say("Este juez no vale."), cross_out("juez"))
 
-    expected = {"type": "board-op", "seq": 2, "op": "cross-out", "shape_id": "juez"}
+    expected = {
+        "type": "board-op",
+        "session": session.trace_path.stem,
+        "seq": 2,
+        "op": "cross-out",
+        "shape_id": "juez",
+    }
     assert session.device.board_ops()[-1] == expected
     assert traced_ops(trace)[-1] == expected
 
@@ -90,6 +102,7 @@ async def test_connecting_two_shapes_draws_an_arrow_on_the_device_and_in_the_tra
 
     expected = {
         "type": "board-op",
+        "session": session.trace_path.stem,
         "seq": 3,
         "op": "connect",
         "arrow": {"id": "respuesta->juez", "from": "respuesta", "to": "juez", "label": "la lee"},
@@ -108,6 +121,12 @@ async def test_an_arrow_to_a_shape_not_on_the_board_is_refused(tmp_path):
 async def test_moving_the_view_to_a_shape_reaches_the_device_and_the_trace(tmp_path):
     session, trace = await run(tmp_path, draw("respuesta"), move_view("respuesta"))
 
-    expected = {"type": "board-op", "seq": 2, "op": "move-view", "shape_id": "respuesta"}
+    expected = {
+        "type": "board-op",
+        "session": session.trace_path.stem,
+        "seq": 2,
+        "op": "move-view",
+        "shape_id": "respuesta",
+    }
     assert session.device.board_ops()[-1] == expected
     assert traced_ops(trace)[-1] == expected
