@@ -94,6 +94,53 @@ def late_shapes(trace: list[dict]) -> list[LateShape]:
     return found
 
 
+@dataclass(frozen=True)
+class UnnamedShape:
+    """A shape drawn in a segment visit that no sentence of that visit names."""
+
+    shape: str
+    segment: str
+    drawn_at: float
+
+
+def unnamed_shapes(trace: list[dict]) -> list[UnnamedShape]:
+    """Shapes drawn in a segment visit and never named by a sentence of that visit.
+
+    A sentence names a shape as in :func:`unsignalled_sentences`. Each lesson sentence
+    that draws a shape names it, so an unnamed shape usually means the tutor skipped
+    its sentence (or its words never reached the trace). A shape drawn outside any
+    segment is not checked.
+    """
+    found = []
+    segment: str | None = None
+    drawn: list[tuple[dict, float]] = []
+    said: list[str] = []
+
+    def end_visit() -> None:
+        for shape, at in drawn:
+            if not any(_names(text, shape["label"]) for text in said):
+                found.append(UnnamedShape(shape["id"], segment, at))
+
+    for event in _in_time_order(trace):
+        kind = event["type"]
+        if kind == "segment_started":
+            if segment is not None:
+                end_visit()
+            segment, drawn, said = event["segment"], [], []
+        elif kind in ("segment_ended", "recap_started") and segment is not None:
+            end_visit()
+            segment = None
+        elif segment is None:
+            continue
+        elif kind == "tutor_sentence":
+            said.append(event["text"])
+        elif kind == "board_op" and event["op"]["op"] == "add-shape":
+            drawn.append((event["op"]["shape"], event["t"]))
+    if segment is not None:
+        end_visit()
+    return found
+
+
 def model_markup(trace: list[dict]) -> list[dict]:
     """The markup the model wrote into its speech, such as a tool call written as text.
 

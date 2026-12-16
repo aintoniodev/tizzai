@@ -139,6 +139,31 @@ async def test_the_question_reaches_the_tutor_with_the_segment_and_the_shape_und
     assert found.at <= context["t"] < found.learner_stopped
 
 
+async def test_the_question_reaches_the_tutor_with_the_first_sentence_it_has_not_said(tmp_path):
+    # Live, the tutor often went on past sentences it had not said yet.
+    tutor = FakeTutor(
+        replies=[
+            [
+                go_to("respuesta-y-juez"),
+                draw("respuesta"),
+                draw("juez"),
+                say("Empezamos por la respuesta que da el modelo.", 0.2),
+                say("Luego, un juez lee esa respuesta y dice si pasa o no.", 1.0),
+            ]
+        ],
+        answers=[[say("Es lo que contesta el modelo.", 0.3)]],
+    )
+
+    _, trace = await run(tmp_path, tutor, interrupt("¿Qué respuesta?", after=0.5))
+
+    [context] = [e for e in trace if e["type"] == "question_context"]
+    assert context["next_line"] == "Luego, un juez lee esa respuesta y dice si pasa o no."
+    [note] = tutor.notes
+    assert 'Go on from this sentence: "Luego, un juez lee esa respuesta y dice si pasa o no."' in (
+        note
+    )
+
+
 async def test_a_question_outside_the_lesson_gets_a_short_answer_then_the_lesson_goes_on(
     tmp_path,
 ):

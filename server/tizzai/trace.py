@@ -45,8 +45,9 @@ started on the server's monotonic clock, and ``type``. Event types so far:
   speaking (``learner``, the speech-to-speech service's own voice detection) or by
   the pause button (``pause``).
 - ``question_context``: ``segment``, ``signal_on``, ``last_drawn``,
-  ``latest_annotation``: what the session told the tutor the learner's question
-  is about, at an interruption.
+  ``latest_annotation``, ``next_line`` (the segment's first sentence the tutor had
+  not said in full): what the session told the tutor the learner's question is
+  about, and where to go on from, at an interruption.
 - ``paused`` / ``resumed``: ``by`` (voice or button).
 - ``annotation``: ``device``, ``id``, ``kind``, ``description`` (the sentence the
   tutor is given), ``encircles``, ``touches``, ``points_at``, ``near`` (shape

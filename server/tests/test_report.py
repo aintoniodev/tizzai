@@ -93,6 +93,28 @@ SLOW = [
 ]
 
 
+def test_a_shape_never_named_in_its_segment_fails_sync(tmp_path, capsys):
+    shape = {"id": "juez", "kind": "ellipse", "label": "Juez", "x": 460, "y": 160}
+    trace = write_trace(
+        tmp_path,
+        "20261216T110000000000Z-juez-en-dos-trazos",
+        [
+            {"t": 0.0, "type": "session_started", "lesson": "juez-en-dos-trazos"},
+            {"t": 0.1, "type": "segment_started", "segment": "respuesta-y-juez"},
+            {"t": 0.2, "type": "board_op", "op": {"op": "add-shape", "shape": shape}},
+            {"t": 2.0, "type": "tutor_sentence", "text": "¿Qué hace?", "started_at": 1.0},
+            {"t": 2.5, "type": "segment_ended", "segment": "respuesta-y-juez"},
+            {"t": 3.0, "type": "session_ended"},
+        ],
+    )
+
+    lines = report_lines(capsys, "show", str(trace))
+
+    sync = line(lines, r"^\w+ +Sync")
+    assert re.search(r"^FAIL +Sync .*, 1 shape never named \(a sentence skipped\?\)", sync)
+    assert any("'juez' drawn at 0.20 s in respuesta-y-juez, never named" in x for x in lines)
+
+
 def test_markup_the_model_wrote_counts_as_a_sync_risk(tmp_path, capsys):
     shape = {"id": "juez", "kind": "ellipse", "label": "Juez", "x": 460, "y": 160}
     drawn = "<signal:call>draw_shape{shape_id:juez}</signal:call>"

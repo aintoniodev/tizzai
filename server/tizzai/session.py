@@ -6,6 +6,7 @@ operations to the devices as RTVI server messages, and writes the trace. The sam
 headless in tests (:mod:`tizzai.testing`, a scripted fake speech-to-speech service).
 """
 
+import unicodedata
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -57,6 +58,12 @@ from tizzai.trace import Trace, TraceObserver
 _PAUSE_TOOLS = (tutor.PAUSE_LESSON, tutor.RESUME_LESSON)
 
 
+def _letters(text: str) -> str:
+    """Only the letters and digits of a text, without case or accents."""
+    decomposed = unicodedata.normalize("NFKD", text.casefold())
+    return "".join(c for c in decomposed if c.isalnum() and not unicodedata.combining(c))
+
+
 class SessionRefused(Exception):
     """The session did not start: its lesson is broken. The trace says why."""
 
@@ -96,6 +103,7 @@ class Session:
         self.lesson = lesson
         self.board = Board()
         self.current_segment: Segment | None = None  # none until the tutor enters the first
+        self._said = ""  # the tutor's words the learner heard in this visit to the segment
         self._misses: dict[str, int] = {}  # missed answers to each segment's check question
         self.learner_speaking = False  # as the local voice detection hears it
         # How many times the local voice detection has heard the learner start speaking,
@@ -273,6 +281,7 @@ class Session:
             if self.current_segment:
                 self.trace.record("segment_ended", segment=self.current_segment.id, **asked)
             self.current_segment = segment
+            self._said = ""
             self._misses.pop(segment.id, None)
             self._missed_at_turn.pop(segment.id, None)
             self.trace.record("segment_started", segment=segment.id, **asked)
@@ -462,6 +471,22 @@ class Session:
             return []
         return [self._traced(self.board.freeze("interruption"))]
 
+    def tutor_said(self, words: str) -> None:
+        """Words of the tutor's that went out to the learner's speaker."""
+        self._said += words
+
+    def next_line(self) -> str | None:
+        """The current segment's first sentence the tutor has not said in full in this visit.
+
+        The segment's sentences, then its check question; None when it has said them all.
+        """
+        segment = self.current_segment
+        if segment is None:
+            return None
+        said = _letters(self._said)
+        lines = [line.say for line in segment.script] + [segment.check_question]
+        return next((line for line in lines if _letters(line) not in said), None)
+
     def question_context(self) -> tutor.QuestionContext:
         """What a question asked now is about: the segment, and the shape under the signal."""
         signal_on = self.board.signal_on
@@ -471,6 +496,7 @@ class Session:
             signal_on=self.board.shapes.get(signal_on) if signal_on else None,
             last_drawn=last_drawn,
             latest_annotation=self.latest_annotation,
+            next_line=self.next_line(),
         )
 
     async def tell_tutor(self, note: str, *, run: bool = False, role: str = "developer") -> None:
@@ -668,6 +694,8 @@ class SpeechGate(FrameProcessor):
         elif isinstance(frame, (TTSTextFrame, TTSAudioRawFrame)):
             if session.muted:
                 return
+            if isinstance(frame, TTSTextFrame):
+                session.tutor_said(frame.text)
             await self._send(session.tutor_answers())
         elif isinstance(frame, (TTSStoppedFrame, LLMFullResponseEndFrame)):
             # A pause by voice silences the tutor once its okay is said.

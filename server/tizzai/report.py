@@ -32,6 +32,7 @@ from tizzai.checks import (
     late_shapes,
     model_markup,
     one_check_question_per_segment,
+    unnamed_shapes,
     unsignalled_sentences,
 )
 from tizzai.config import REPO_ROOT
@@ -85,6 +86,12 @@ def _sync(trace: list[dict]) -> Item:
         for x in unsignalled
     ]
     summary = f"{len(late)} of {drawn} shapes drawn late, {len(unsignalled)} sentences unsignalled"
+    unnamed = unnamed_shapes(trace)
+    if unnamed:
+        summary += f", {_plural(len(unnamed), 'shape')} never named (a sentence skipped?)"
+        details += [
+            f"{x.shape!r} drawn at {x.drawn_at:.2f} s in {x.segment}, never named" for x in unnamed
+        ]
     # Markup is a sync risk; a call written out that the session could not apply is a miss.
     markup = model_markup(trace)
     lost = [m for m in markup if written_calls(m["text"]) and not m.get("recovered")]
@@ -94,7 +101,7 @@ def _sync(trace: list[dict]) -> Item:
         details += [f"{m['text']} at {m['t']:.2f} s{_applied(m)}" for m in markup]
     return Item(
         "Sync",
-        _status(not late and not unsignalled and not lost),
+        _status(not late and not unsignalled and not lost and not unnamed),
         summary,
         tuple(details),
     )

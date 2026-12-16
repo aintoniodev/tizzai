@@ -3,7 +3,13 @@
 from pathlib import Path
 
 import pytest
-from tizzai.checks import interruptions, late_shapes, unsignalled_sentences
+from tizzai.checks import (
+    UnnamedShape,
+    interruptions,
+    late_shapes,
+    unnamed_shapes,
+    unsignalled_sentences,
+)
 from tizzai.lesson import load_lesson
 from tizzai.testing import (
     FakeTutor,
@@ -176,3 +182,19 @@ async def test_the_opening_sentence_may_name_shapes_before_any_segment_draws_the
     opening = next(e for e in trace if e["type"] == "tutor_sentence")
     assert "juez" in opening["text"]
     assert late_shapes(trace) == []
+
+
+def test_a_shape_drawn_but_never_named_in_its_segment_is_reported():
+    # From a live run: after an interruption the tutor went straight to the check
+    # question, so neither of the segment's sentences was said.
+    juez = {"id": "juez", "kind": "ellipse", "label": "Juez", "x": 460, "y": 160}
+    trace = [
+        {"t": 1.0, "type": "segment_started", "segment": "respuesta-y-juez"},
+        {"t": 1.1, "type": "board_op", "op": {"op": "add-shape", "shape": RESPUESTA}},
+        {"t": 1.2, "type": "board_op", "op": {"op": "add-shape", "shape": juez}},
+        {"t": 4.0, "type": "tutor_sentence", "text": "El juez la lee.", "started_at": 3.0},
+        {"t": 9.0, "type": "segment_ended", "segment": "respuesta-y-juez"},
+        {"t": 9.5, "type": "tutor_sentence", "text": "La respuesta pasa.", "started_at": 9.4},
+    ]
+
+    assert unnamed_shapes(trace) == [UnnamedShape("respuesta", "respuesta-y-juez", 1.1)]

@@ -414,6 +414,7 @@ class QuestionContext:
     signal_on: Shape | None  # the shape under the signal
     last_drawn: Shape | None  # the shape drawn last, for when nothing is signalled
     latest_annotation: str | None = None  # the learner's latest mark, as the tutor was told it
+    next_line: str | None = None  # the segment's first sentence the tutor has not said in full
 
     def trace_fields(self) -> dict:
         return {
@@ -421,6 +422,7 @@ class QuestionContext:
             "signal_on": self.signal_on.id if self.signal_on else None,
             "last_drawn": self.last_drawn.id if self.last_drawn else None,
             "latest_annotation": self.latest_annotation,
+            "next_line": self.next_line,
         }
 
 
@@ -453,7 +455,15 @@ def question_note(context: QuestionContext, language: str) -> str:
         "is outside the lesson, give a short answer. Only when you are not sure of the answer, "
         f'say "{_DONT_KNOW[language]}" rather than invent one.'
     )
-    if context.segment:
+    if context.segment and context.next_line:
+        # Live, the tutor often went on past sentences it had not said yet.
+        lines.append(
+            f'Then go on with segment "{context.segment.id}". Go on from this sentence: '
+            f'"{context.next_line}". Say it and every step after it; skip none, and do not '
+            "start the segment over. Move to another segment only if the learner asks to "
+            f"skip or go back: then call {GO_TO_SEGMENT} with learner_asked true."
+        )
+    elif context.segment:
         lines.append(
             f'Then go on with segment "{context.segment.id}" from the sentence you were '
             "saying. Do not start it over. Move to another segment only if the learner "
