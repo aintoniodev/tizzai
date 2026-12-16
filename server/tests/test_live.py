@@ -151,3 +151,82 @@ def _named_after_reconnection(trace, word) -> bool:
         and word in e["text"].lower()
         for e in trace
     )
+
+
+def circle_around(shape) -> dict:
+    """A pencil loop around a tutor shape, as Excalidraw sends it."""
+    import math
+
+    from tizzai.annotation import SHAPE_SIZES
+
+    w, h = SHAPE_SIZES[shape.kind]
+    cx, cy, rx, ry = shape.x + w / 2, shape.y + h / 2, w * 0.65, h * 0.75
+    points = [
+        (rx * math.cos(2 * math.pi * 0.95 * i / 40), ry * math.sin(2 * math.pi * 0.95 * i / 40))
+        for i in range(41)
+    ]
+    x0, y0 = cx + points[0][0], cy + points[0][1]
+    return {
+        "id": "lapiz-live",
+        "type": "freedraw",
+        "x": x0,
+        "y": y0,
+        "width": 2 * rx,
+        "height": 2 * ry,
+        "points": [[cx + px - x0, cy + py - y0] for px, py in points],
+    }
+
+
+async def test_after_the_learner_circles_a_shape_the_tutor_mentions_it():
+    config = load_config()
+    catalog = LessonCatalog(config.public_lessons, config.private_lessons)
+    lesson = load_lesson(catalog.path(config.default_lesson))
+    session = Session(lesson, trace_dir=config.trace_dir, model=config.model)
+    worker = PipelineWorker(
+        session.pipeline(gemini_live(config, session), transport_out=HeadlessDevice()),
+        observers=session.observers(),
+        cancel_on_idle_timeout=False,
+    )
+
+    @worker.event_handler("on_pipeline_started")
+    async def started(worker, frame):
+        await session.start(worker)
+
+    runner = WorkerRunner(handle_sigint=False)
+    await runner.add_workers(worker)
+    running = asyncio.create_task(runner.run())
+    shapes = lesson.segments[0].shapes
+    circled = shapes[-1]
+    mentioned = False
+    try:
+        for _ in range(120):  # the segment is given: up to a minute
+            await asyncio.sleep(0.5)
+            if segment_given(read_trace(session.trace_path), shapes):
+                break
+        await asyncio.sleep(4)  # the tutor asks its check question and waits
+        await session.annotate(circle_around(circled), device="live")
+        circled_at = session.trace.now()
+        for _ in range(60):  # up to 30 s for the tutor to answer
+            await asyncio.sleep(0.5)
+            said = [
+                e["text"].lower()
+                for e in read_trace(session.trace_path)
+                if e["type"] == "tutor_sentence" and e["started_at"] >= circled_at
+            ]
+            if any(circled.label.lower() in s for s in said):
+                mentioned = True
+                await asyncio.sleep(2)
+                break
+    finally:
+        await runner.cancel()
+        await running
+        session.end()
+
+    trace = read_trace(session.trace_path)
+    print(f"\ntrace: {session.trace_path}")
+    for event in trace:
+        if event["type"] in ("tutor_sentence", "annotation", "learner_said"):
+            print(event)
+    [annotation] = [e for e in trace if e["type"] == "annotation"]
+    assert annotation["encircles"] == [circled.id]
+    assert mentioned, f"the tutor never mentioned {circled.label!r} after it was circled"

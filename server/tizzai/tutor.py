@@ -25,6 +25,9 @@ ASK_CHECK_QUESTION = "ask_check_question"
 ANSWER_MISSED = "answer_missed"
 START_RECAP = "start_recap"
 
+# How a note about the learner's marks on the board starts, when the session tells the tutor.
+BOARD_NOTE = "On the board:"
+
 # Every tool that changes the board.
 BOARD_TOOLS = (DRAW_SHAPE, SIGNAL_SHAPE, CLEAR_SIGNAL, CROSS_OUT, CONNECT_SHAPES, MOVE_VIEW)
 
@@ -73,6 +76,9 @@ Rules:
 - To link two shapes, call {CONNECT_SHAPES} just before the sentence that links them.
   When an idea is rejected, call {CROSS_OUT} on its shape just before saying so.
   To go back to a shape out of view, call {MOVE_VIEW}.
+- A message starting with "{BOARD_NOTE}" tells you what the learner just drew on the
+  board. Say in one short sentence what they marked, by the shape's label, then go
+  on from where you were. If it asks something, answer it first.
 - Call {GO_TO_SEGMENT} as each segment begins.
 - If the learner asks to skip a segment, or to go back to an earlier one, call
   {GO_TO_SEGMENT} with the segment to go to and learner_asked true, then give that

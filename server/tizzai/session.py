@@ -9,7 +9,12 @@ headless in tests (:mod:`tizzai.testing`, a scripted fake speech-to-speech servi
 from collections.abc import Sequence
 from pathlib import Path
 
-from pipecat.frames.frames import FunctionCallFromLLM, FunctionCallResultProperties, LLMRunFrame
+from pipecat.frames.frames import (
+    FunctionCallFromLLM,
+    FunctionCallResultProperties,
+    LLMMessagesAppendFrame,
+    LLMRunFrame,
+)
 from pipecat.pipeline.pipeline import Pipeline
 from pipecat.pipeline.worker import PipelineWorker
 from pipecat.processors.aggregators.llm_context import LLMContext
@@ -20,6 +25,7 @@ from pipecat.services.base_llm_extension import BaseLLMExtension
 from pipecat.services.llm_service import FunctionCallParams, LLMService
 
 from tizzai import tutor
+from tizzai.annotation import describe
 from tizzai.board import Board, BoardError
 from tizzai.lesson import Lesson, LessonError, Segment, lesson_id, load_lesson
 from tizzai.trace import Trace, TraceObserver
@@ -61,6 +67,10 @@ class Session:
         # What each tool call did, by tool call id, until its handler tells the tutor.
         self._results: dict[str, dict] = {}
         self._started = False
+        # The pipeline of the current voice connection; none while nobody has the voice.
+        self._voice: PipelineWorker | None = None
+        # The learner's latest annotation, as the tutor was told it (for anchored answers).
+        self.latest_annotation: str | None = None
 
     @property
     def trace_path(self) -> Path:
@@ -113,8 +123,60 @@ class Session:
         else:
             content = "The learner is ready. Start the lesson now."
         self._started = True
+        self._voice = worker
         self.context.add_message({"role": "developer", "content": content})
         await worker.queue_frames([LLMRunFrame()])
+
+    def voice_ended(self, worker: PipelineWorker) -> None:
+        """A voice connection's pipeline ended; the tutor hears nothing more through it."""
+        if self._voice is worker:
+            self._voice = None
+
+    async def annotate(self, element: dict, device: str | None = None) -> dict:
+        """The learner drew or changed a mark: it goes on the board, in the trace, to the tutor.
+
+        Returns the board operation; raises BoardError for a mark the board cannot take.
+        """
+        op = self.board.annotate(element)
+        mark = op["element"]
+        seen = describe(mark, self.board.shapes.values())
+        self.trace.record("board_op", op=op)
+        self.trace.record(
+            "annotation",
+            device=device,
+            id=mark["id"],
+            kind=mark["type"],
+            description=seen.sentence,
+            encircles=seen.encircles,
+            touches=seen.touches,
+            points_at=seen.points_at,
+            near=seen.near,
+            text=seen.text,
+        )
+        self.latest_annotation = seen.sentence
+        await self._tell_tutor(f"{tutor.BOARD_NOTE} {seen.sentence}")
+        return op
+
+    async def erase(self, annotation_id: str, device: str | None = None) -> dict:
+        """The learner erased one of their marks: it leaves the board; the trace records it."""
+        op = self.board.erase(annotation_id)
+        self.trace.record("board_op", op=op)
+        self.trace.record("annotation_removed", device=device, id=annotation_id)
+        return op
+
+    async def _tell_tutor(self, text: str) -> None:
+        """Give the tutor a note about the board, for it to answer once nobody is talking.
+
+        Pipecat's realtime path takes the note into the speech-to-speech session at
+        once, and asks the model to answer only after the tutor and the learner stop
+        talking, so the note never cuts the tutor off. With nobody on the voice, the
+        note waits in the context for the next voice connection.
+        """
+        message = {"role": "user", "content": text}
+        if self._voice is None:
+            self.context.add_message(message)
+            return
+        await self._voice.queue_frames([LLMMessagesAppendFrame([message], run_llm=True)])
 
     def voice_device_changed(self, device: str | None) -> None:
         self.trace.record("voice_device", device=device)

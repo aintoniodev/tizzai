@@ -80,6 +80,17 @@ The tests cover the board on two devices and the switch of voice device, in head
 5. Press **Usar este dispositivo para la voz** on the iPad to move the voice back.
 6. Turn the iPad's Wi-Fi off for a few seconds while the tutor draws, then on: the iPad's board catches up with the laptop's.
 
+#### Manual check: annotating with the pencil
+
+The tests draw with a synthetic pen in Chromium. A real Apple Pencil in Safari needs a person:
+
+1. With the board published as above, open it on the laptop and on the iPad, and start a lesson from either device.
+2. Once the tutor has drawn a shape and asked its check question, take the pencil on the iPad and draw a loop around that shape.
+3. The loop shows on the laptop too, in blue, while the tutor's shapes stay in dark ink.
+4. Within a few seconds the tutor says, in one short sentence, which shape you circled (for example "Has marcado el juez en la pizarra"), then goes on.
+5. In the newest file in `sessions/`, the `annotation` event names the shape: `"description": "The learner circled \"Juez\" (juez)."`.
+6. Erase the loop on the laptop (eraser tool): it leaves the iPad too, and the trace gets an `annotation_removed` event.
+
 The model is Gemini 4 Live (`models/gemini-4-live`). To use Gemini 3.8 Live instead, set `TIZZAI_MODEL=models/gemini-3.8-live` in `.env`. Only these two free-tier Live models are accepted.
 
 ## Lessons
@@ -120,12 +131,14 @@ cd web && npx playwright test   # the board on a laptop and an iPad-sized device
 
 The board tests start their own session server (port 7869) and Vite (port 5199). Set `TIZZAI_FAKE_SERVER_PORT` and `TIZZAI_WEB_PORT` to run several checkouts side by side.
 
+`tizzai.annotation` decides what a learner's mark is about: which tutor shapes it encircles (a loop whose ends meet around the shape's centre and at least three quarters of its area), touches (any point within 10 px of the outline) or points at (an arrow's tip), and what it is near when it touches nothing. That description goes into the trace and to the tutor.
+
 `tizzai.checks` holds the trace checks. `unsignalled_sentences(read_trace(path))` lists sentences that talk about a shape already on the board but start without a signal on it.
 
 The live tier spends free quota and never runs in CI. Run it by hand:
 
 ```sh
-uv run pytest -m live -s   # short real sessions on Gemini Live, no screen (one drops its connection mid-segment); prints the traces
+uv run pytest -m live -s   # short real sessions on Gemini Live, no screen (one drops its connection mid-segment, one circles a shape); prints the traces
 # with the server running (uv run tizzai):
 cd web && npx playwright test -c playwright.live.config.ts   # real session over WebRTC, fake microphone
 ```

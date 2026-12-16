@@ -8,6 +8,7 @@ import {
   type BoardOp,
   BoardSequence,
   fromBoard,
+  fromLearner,
   isBoardOp,
   isBoardSnapshot,
   isVoiceDevice,
@@ -17,6 +18,7 @@ import {
 } from "./board";
 import { boardLink, deviceId, type LinkState } from "./boardLink";
 import { fetchLessons, type LessonEntry, lessonLabel, startLesson } from "./lessons";
+import { LEARNER_COLOR, LearnerMarks } from "./marks";
 import { StrokeLayer } from "./strokeLayer";
 import { voiceClient } from "./voice";
 
@@ -47,6 +49,7 @@ export function App() {
   const client = useRef<PipecatClient | null>(null);
   const link = useRef<ReturnType<typeof boardLink> | null>(null);
   const sequence = useRef(new BoardSequence());
+  const marks = useRef(new LearnerMarks());
   const early = useRef<unknown[]>([]); // messages that came before the board was ready
   const svg = useRef<SVGSVGElement>(null);
   const layer = useRef<StrokeLayer | null>(null);
@@ -88,10 +91,10 @@ export function App() {
         strokes.finish();
         const ops = sequence.current.reset(message);
         const replayed = ops.filter((op) => op.seq <= message.seq);
-        enqueue(() => replay(api, strokes, replayed));
-        for (const op of ops.filter((op) => op.seq > message.seq)) enqueue(() => draw(api, strokes, op));
+        enqueue(() => replay(api, strokes, marks.current, replayed));
+        for (const op of ops.filter((op) => op.seq > message.seq)) enqueue(() => draw(api, strokes, marks.current, op));
       } else if (isBoardOp(message)) {
-        for (const op of sequence.current.receive(message)) enqueue(() => draw(api, strokes, op));
+        for (const op of sequence.current.receive(message)) enqueue(() => draw(api, strokes, marks.current, op));
       } else if (isVoiceDevice(message)) {
         setVoiceDevice(message.device);
         // The voice moved to another device: let go of the microphone and speaker.
@@ -121,7 +124,13 @@ export function App() {
     const strokes = new StrokeLayer(api, svg.current);
     layer.current = strokes;
     const follow = () => strokes.followView();
-    const unsubscribe = [api.onScrollChange(follow), api.onChange(follow)];
+    // The learner's finished marks go to the server, which puts them on every board.
+    const sendMarks = (_: unknown, state: Parameters<LearnerMarks["changes"]>[1]) => {
+      for (const message of marks.current.changes(api.getSceneElementsIncludingDeleted(), state)) {
+        link.current?.send(message);
+      }
+    };
+    const unsubscribe = [api.onScrollChange(follow), api.onChange(follow), api.onChange(sendMarks)];
     window.addEventListener("resize", follow);
     return () => {
       unsubscribe.forEach((u) => u());
@@ -190,10 +199,11 @@ export function App() {
     <div style={{ height: "100%", position: "relative" }}>
       <Excalidraw
         excalidrawAPI={setApi}
-        initialData={{ appState: { viewBackgroundColor: "#ffffff" } }}
+        initialData={{ appState: { viewBackgroundColor: "#ffffff", currentItemStrokeColor: LEARNER_COLOR } }}
         theme="light"
         UIOptions={{
           canvasActions: { loadScene: false, saveToActiveFile: false, export: false, saveAsImage: false },
+          tools: { image: false },
         }}
       />
       <div
@@ -246,14 +256,22 @@ export function App() {
 }
 
 /** Apply a snapshot at once, without drawing: the board's elements and its current signal. */
-async function replay(api: ExcalidrawImperativeAPI, strokes: StrokeLayer, ops: readonly BoardOp[]) {
+async function replay(
+  api: ExcalidrawImperativeAPI,
+  strokes: StrokeLayer,
+  marks: LearnerMarks,
+  ops: readonly BoardOp[],
+) {
   const board = new Map<string, ExcalidrawElement>();
   for (const op of ops) {
-    const { elements, changed } = opElements(op, (id) => board.get(id));
+    const { elements, changed, removed = [] } = opElements(op, (id) => board.get(id));
     for (const e of [...changed, ...elements]) board.set(e.id, e);
+    for (const id of removed) board.delete(id);
   }
-  const unsent = api.getSceneElements().filter((e) => !fromBoard(e));
+  // What the learner drew and the server does not have yet stays, and is sent again.
+  const unsent = api.getSceneElements().filter((e) => !fromBoard(e) && !board.has(e.id));
   api.updateScene({ elements: [...board.values(), ...unsent], captureUpdate: CaptureUpdateAction.NEVER });
+  marks.reset([...board.values()].filter(fromLearner));
   strokes.clearSignal();
   const signal = lastSignal(ops);
   const shape = signal && board.get(signal.shape_id);
@@ -263,9 +281,30 @@ async function replay(api: ExcalidrawImperativeAPI, strokes: StrokeLayer, ops: r
 }
 
 /** Apply one live board operation: draw it on the stroke layer and commit it to the board. */
-async function draw(api: ExcalidrawImperativeAPI, strokes: StrokeLayer, op: BoardOp) {
+async function draw(api: ExcalidrawImperativeAPI, strokes: StrokeLayer, marks: LearnerMarks, op: BoardOp) {
   const onBoard = (id: string) => api.getSceneElements().find((e) => e.id === id);
   switch (op.op) {
+    case "annotation-added": {
+      // The learner's marks appear at once, with no stroke animation. On the device
+      // that drew it, the server's copy replaces the local one, unless the learner
+      // has changed it since (that newer version is on its way to the server).
+      const all = api.getSceneElementsIncludingDeleted();
+      const local = all.find((e) => e.id === op.element.id);
+      if (local && local.version > op.element.version) return;
+      marks.onBoard(op.element);
+      api.updateScene({
+        elements: local ? all.map((e) => (e.id === op.element.id ? op.element : e)) : [...all, op.element],
+        captureUpdate: CaptureUpdateAction.NEVER,
+      });
+      return;
+    }
+    case "annotation-removed":
+      marks.erased(op.id);
+      api.updateScene({
+        elements: api.getSceneElementsIncludingDeleted().filter((e) => e.id !== op.id),
+        captureUpdate: CaptureUpdateAction.NEVER,
+      });
+      return;
     case "add-shape":
     case "connect":
     case "cross-out": {
