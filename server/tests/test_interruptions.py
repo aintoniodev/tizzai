@@ -142,23 +142,25 @@ async def test_the_question_reaches_the_tutor_with_the_segment_and_the_shape_und
 async def test_a_question_outside_the_lesson_gets_a_short_answer_then_the_lesson_goes_on(
     tmp_path,
 ):
-    # The tutor keeps to the lesson's claims (#12): it does not answer from its own knowledge.
+    # The owner's rule: a short answer, then back to the narrative thread where it left off.
     tutor = FakeTutor.obedient(
         sentence_seconds=0.3,
-        answers=[[say("No lo sé.", 0.2), say("Vuelvo a la lección.", 0.2)]],
+        answers=[[say("Madrid.", 0.2), say("Vuelvo a la lección.", 0.2)]],
     )
 
     _, trace = await run(
         tmp_path, tutor, interrupt("¿Cuál es la capital de España?", after=0.75), "Decide si pasa."
     )
 
-    # The tutor is told to keep to the lesson's claims, with the question.
+    # The tutor is told to answer briefly, and to say «no lo sé» only when unsure.
     [note] = tutor.notes
-    assert "keeping to the lesson's claims" in note
+    assert "If the question is about the lesson, answer briefly from the lesson's claims." in note
+    assert "is outside the lesson, give a short answer" in note
+    assert 'Only when you are not sure of the answer, say "no lo sé"' in note
     [found] = interruptions(trace)
     after = [e["text"] for e in trace if e["type"] == "tutor_sentence" and e["t"] > found.at]
     assert after[:3] == [
-        "No lo sé.",
+        "Madrid.",
         "Vuelvo a la lección.",
         "Luego, un juez lee esa respuesta y dice si pasa o no.",
     ]
