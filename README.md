@@ -93,6 +93,8 @@ The tests draw with a synthetic pen in Chromium. A real Apple Pencil in Safari n
 
 The model is Gemini 4 Live (`models/gemini-4-live`). To use Gemini 3.8 Live instead, set `TIZZAI_MODEL=models/gemini-3.8-live` in `.env`. Only these two free-tier Live models are accepted.
 
+Gemini Live ends the learner's turn after 300 ms of silence, which brought the answer to about 1.1 s after the learner stops (1.4-1.9 s with Gemini's default). `TIZZAI_VAD_SILENCE_MS` changes the wait: a shorter one answers sooner but cuts off a learner who pauses mid-question. `TIZZAI_VAD_END_SENSITIVITY` (`high` or `low`) sets how readily Gemini ends the turn. The numbers are in [`server/tizzai/config.py`](server/tizzai/config.py).
+
 ## Lessons
 
 A lesson is one YAML file; its id is its file name. The format is described at the top of [`server/tizzai/lesson.py`](server/tizzai/lesson.py), and [`lessons/`](lessons/) holds the public ones. Every lesson is checked before a session gives it: each segment states one idea in one sentence, draws at least one shape, has a check question, hints, and another way to explain its idea with a new drawing, and every shape it names is defined. The board lists broken lessons with their problems and will not start them.

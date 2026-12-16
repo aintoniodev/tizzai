@@ -8,14 +8,15 @@ session resumption handle, and records each reconnection in the trace.
 
 import asyncio
 
-from google.genai.types import LiveServerMessage
+from google.genai.types import EndSensitivity, LiveServerMessage
 from loguru import logger
 from pipecat.services.google.gemini_live.llm import (
     ContextWindowCompressionParams,
     GeminiLiveLLMService,
+    GeminiVADParams,
 )
 
-from tizzai.config import Config
+from tizzai.config import Config, EndOfTurn
 from tizzai.session import Session
 
 VOICE = "Charon"
@@ -177,6 +178,17 @@ def _seconds(duration: str | None) -> float | None:
         return None
 
 
+def _vad(end_of_turn: EndOfTurn) -> GeminiVADParams | None:
+    """Gemini Live's voice detection settings; None keeps all of Gemini's defaults."""
+    if end_of_turn.silence_ms is None and end_of_turn.sensitivity is None:
+        return None
+    sensitivity = {
+        "high": EndSensitivity.END_SENSITIVITY_HIGH,
+        "low": EndSensitivity.END_SENSITIVITY_LOW,
+    }.get(end_of_turn.sensitivity or "")
+    return GeminiVADParams(silence_duration_ms=end_of_turn.silence_ms, end_sensitivity=sensitivity)
+
+
 def gemini_live(config: Config, session: Session) -> GeminiLiveLLMService:
     # Thinking stays unset: with gemini-4-live, Pipecat 1.18 does not gate turns on
     # interaction_status, which thinking levels above MINIMAL need.
@@ -190,6 +202,7 @@ def gemini_live(config: Config, session: Session) -> GeminiLiveLLMService:
             # A sliding window keeps the context under the limit, so an audio
             # session can go past 15 minutes. The trigger is the API default.
             context_window_compression=ContextWindowCompressionParams(enabled=True),
+            vad=_vad(config.end_of_turn),
         ),
         tools=session.tools(),
         session=session,

@@ -8,6 +8,10 @@ Public lessons are read from ``lessons/`` in the repository. Private lessons are
 read from ``TIZZAI_PRIVATE_LESSONS``, a folder that must lie outside the
 repository (ADR-0004). ``TIZZAI_LESSON`` names the lesson given when a device
 does not choose one.
+
+``TIZZAI_VAD_SILENCE_MS`` and ``TIZZAI_VAD_END_SENSITIVITY`` (``high`` or ``low``)
+set how Gemini Live hears that the learner has finished speaking (see
+:data:`DEFAULT_END_OF_TURN`).
 """
 
 import os
@@ -28,6 +32,33 @@ class ConfigError(Exception):
 
 
 @dataclass(frozen=True)
+class EndOfTurn:
+    """How Gemini Live's own voice detection hears that the learner has finished.
+
+    ``silence_ms`` is the silence it waits for before it ends the learner's turn;
+    ``sensitivity`` (``high`` or ``low``) how readily it ends it. None keeps Gemini's
+    default for that setting.
+    """
+
+    silence_ms: int | None = None
+    sensitivity: str | None = None
+
+
+END_SENSITIVITIES = ("high", "low")
+
+# Measured on the live interruption tests (Gemini 4 Live, December 2026), from the
+# learner stopping to the answer starting:
+# - Gemini's defaults: 1.4-1.9 s over 7 interruptions; in 2 more (of 9) Gemini ended
+#   the learner's turn at the pause after "Perdona," and answered that alone.
+# - 300 ms of silence: 0.9-1.25 s over 5 interruptions; in 1 more (of 6) it answered
+#   "Perdona." alone, then the question once the learner finished.
+# - 150 ms of silence: 0.93-1.07 s over 3 interruptions; in 1 more (of 4) the same.
+# 300 ms answers about half a second sooner than the defaults, and cuts the learner
+# off no more often than they do.
+DEFAULT_END_OF_TURN = EndOfTurn(silence_ms=300)
+
+
+@dataclass(frozen=True)
 class Config:
     api_key: str = field(repr=False)
     model: str
@@ -35,6 +66,7 @@ class Config:
     public_lessons: Path
     private_lessons: Path | None
     trace_dir: Path
+    end_of_turn: EndOfTurn = DEFAULT_END_OF_TURN
 
 
 def _values(env_file: Path | str) -> dict:
@@ -60,7 +92,26 @@ def load_config(env_file: Path | str = REPO_ROOT / ".env") -> Config:
         public_lessons=PUBLIC_LESSONS,
         private_lessons=_private_lessons(values.get("TIZZAI_PRIVATE_LESSONS")),
         trace_dir=REPO_ROOT / "sessions",
+        end_of_turn=_end_of_turn(values),
     )
+
+
+def _end_of_turn(values: dict) -> EndOfTurn:
+    silence = values.get("TIZZAI_VAD_SILENCE_MS") or None
+    sensitivity = values.get("TIZZAI_VAD_END_SENSITIVITY") or None
+    if silence is not None:
+        if not silence.isdigit():
+            raise ConfigError(f"TIZZAI_VAD_SILENCE_MS ({silence}) must be milliseconds, as 300")
+        silence = int(silence)
+    if sensitivity is not None and sensitivity not in END_SENSITIVITIES:
+        raise ConfigError(
+            f"TIZZAI_VAD_END_SENSITIVITY ({sensitivity}) must be one of {END_SENSITIVITIES}"
+        )
+    if silence is None and sensitivity is None:
+        return DEFAULT_END_OF_TURN
+    if silence is None:
+        silence = DEFAULT_END_OF_TURN.silence_ms
+    return EndOfTurn(silence_ms=silence, sensitivity=sensitivity)
 
 
 def private_lessons_folder(env_file: Path | str = REPO_ROOT / ".env") -> Path:

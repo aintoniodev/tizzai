@@ -1,7 +1,16 @@
 """The configuration names only free-tier models and reads the API key from .env."""
 
+import dataclasses
+
 import pytest
-from tizzai.config import FREE_TIER_MODELS, REPO_ROOT, ConfigError, load_config
+from tizzai.config import (
+    DEFAULT_END_OF_TURN,
+    FREE_TIER_MODELS,
+    REPO_ROOT,
+    ConfigError,
+    EndOfTurn,
+    load_config,
+)
 
 
 def write_env(tmp_path, text):
@@ -105,3 +114,45 @@ def test_the_walking_skeleton_lesson_is_the_default_lesson(tmp_path, monkeypatch
     monkeypatch.delenv("TIZZAI_LESSON", raising=False)
     config = load_config(write_env(tmp_path, "GEMINI_API_KEY=k\n"))
     assert config.default_lesson == "juez-en-dos-trazos"
+
+
+def test_gemini_ends_the_learners_turn_after_300_ms_of_silence_by_default(tmp_path, monkeypatch):
+    for name in ("TIZZAI_VAD_SILENCE_MS", "TIZZAI_VAD_END_SENSITIVITY"):
+        monkeypatch.delenv(name, raising=False)
+    config = load_config(write_env(tmp_path, "GEMINI_API_KEY=k\n"))
+    assert config.end_of_turn == DEFAULT_END_OF_TURN == EndOfTurn(silence_ms=300)
+
+
+def test_how_gemini_hears_the_end_of_the_learners_turn_can_be_set(tmp_path, monkeypatch):
+    for name in ("TIZZAI_VAD_SILENCE_MS", "TIZZAI_VAD_END_SENSITIVITY"):
+        monkeypatch.delenv(name, raising=False)
+    env = "GEMINI_API_KEY=k\nTIZZAI_VAD_SILENCE_MS=300\nTIZZAI_VAD_END_SENSITIVITY=high\n"
+    config = load_config(write_env(tmp_path, env))
+    assert config.end_of_turn == EndOfTurn(silence_ms=300, sensitivity="high")
+
+
+@pytest.mark.parametrize(
+    "line",
+    ["TIZZAI_VAD_SILENCE_MS=soon", "TIZZAI_VAD_SILENCE_MS=-5", "TIZZAI_VAD_END_SENSITIVITY=max"],
+)
+def test_a_bad_end_of_turn_setting_is_refused(tmp_path, monkeypatch, line):
+    for name in ("TIZZAI_VAD_SILENCE_MS", "TIZZAI_VAD_END_SENSITIVITY"):
+        monkeypatch.delenv(name, raising=False)
+    with pytest.raises(ConfigError, match="TIZZAI_VAD"):
+        load_config(write_env(tmp_path, f"GEMINI_API_KEY=k\n{line}\n"))
+
+
+def test_the_end_of_turn_setting_reaches_gemini_live(tmp_path):
+    from google.genai.types import EndSensitivity
+    from tizzai.gemini import gemini_live
+    from tizzai.lesson import load_lesson
+    from tizzai.session import Session
+
+    config = load_config(write_env(tmp_path, "GEMINI_API_KEY=k\n"))
+    config = dataclasses.replace(config, end_of_turn=EndOfTurn(silence_ms=300, sensitivity="low"))
+    lesson = load_lesson(REPO_ROOT / "lessons" / "juez-en-dos-trazos.yaml")
+    session = Session(lesson, trace_dir=tmp_path, model=config.model)
+
+    vad = gemini_live(config, session)._settings.vad
+    assert vad.silence_duration_ms == 300
+    assert vad.end_sensitivity == EndSensitivity.END_SENSITIVITY_LOW
