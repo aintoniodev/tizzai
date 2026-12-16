@@ -35,7 +35,11 @@ test("starting the session gives the chosen lesson", async ({ page, request }) =
   expect((await request.post("/api/test/reset")).ok()).toBe(true);
   await page.goto("/");
   const picker = page.getByRole("combobox", { name: "Lección" });
-  await expect(picker.getByRole("option")).toHaveText(["Tres formas", "Una forma sola"]);
+  await expect(picker.getByRole("option")).toHaveText([
+    "Tres formas",
+    "Una forma sola",
+    /^Una cita rota/,
+  ]);
 
   await picker.selectOption("una-forma");
   await page.getByRole("button", { name: "Empezar la lección" }).click();
@@ -47,6 +51,25 @@ test("starting the session gives the chosen lesson", async ({ page, request }) =
   // The picker stays open: choosing another lesson asks first (shared-board.spec.ts).
   await expect(picker).toHaveValue("una-forma");
   await expect(page.getByRole("button", { name: "Terminar", exact: true })).toBeVisible();
+});
+
+test("a lesson whose cited quote is not in its source is listed as one that cannot be given", async ({
+  page,
+  request,
+}) => {
+  // Through the session server: tests/fake/private/citada-rota.yaml quotes words its source lacks.
+  expect((await request.post("/api/test/reset")).ok()).toBe(true);
+  await page.goto("/");
+  const picker = page.getByRole("combobox", { name: "Lección" });
+
+  const broken = picker.getByRole("option", { name: /Una cita rota/ });
+  await expect(broken).toHaveText(
+    "Una cita rota (no se puede dar: segment 'cita' quotes «Esta forma es una elipse», " +
+      "which is not in source 'prueba' (fuentes/prueba.txt))",
+  );
+  await expect(broken).toBeDisabled();
+  await expect(picker.selectOption("citada-rota", { timeout: 1_000 })).rejects.toThrow();
+  await expect(picker).toHaveValue("tres-formas");
 });
 
 test("the board says why the server refuses the chosen lesson", async ({ page, request }) => {
