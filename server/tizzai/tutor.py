@@ -30,6 +30,20 @@ START_RECAP = "start_recap"
 # How a note about the learner's marks on the board starts, when the session tells the tutor.
 BOARD_NOTE = "On the board:"
 
+
+def board_note(seen: str) -> str:
+    """The note that tells the tutor about a learner's mark, ``seen`` as the board describes it.
+
+    The tutor reads it once it stops talking, often right after it asks a check
+    question, and Gemini Live takes it as a user turn: the note says that the
+    learner has not spoken, so the tutor does not judge the mark as their answer.
+    """
+    return (
+        f"{BOARD_NOTE} {seen} The learner has not said anything: this is a mark they "
+        "drew, not an answer to your question. Name what they marked, by its label."
+    )
+
+
 PAUSE_LESSON = "pause_lesson"
 RESUME_LESSON = "resume_lesson"
 

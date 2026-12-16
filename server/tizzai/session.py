@@ -206,7 +206,7 @@ class Session:
         )
         self.latest_annotation = seen.sentence
         self._latest_annotation_id = mark["id"]
-        await self.tell_tutor(f"{tutor.BOARD_NOTE} {seen.sentence}", run=True, role="user")
+        await self.tell_tutor(tutor.board_note(seen.sentence), run=True, role="user")
         return op
 
     async def erase(self, annotation_id: str, device: str | None = None) -> dict:

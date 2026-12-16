@@ -67,8 +67,22 @@ async def test_a_circle_around_a_shape_is_traced_with_a_description_naming_it(tm
 async def test_the_tutor_receives_the_description_and_can_answer_it(tmp_path):
     _, trace, tutor = await run(tmp_path, circle_around_juez())
 
-    assert tutor.notes == ['On the board: The learner circled "Juez" (juez).']
+    [note] = tutor.notes
+    assert note.startswith('On the board: The learner circled "Juez" (juez).')
     assert "Has rodeado el juez." in [e["text"] for e in trace if e["type"] == "tutor_sentence"]
+
+
+async def test_the_note_about_a_mark_cannot_pass_for_the_learners_answer(tmp_path):
+    """The tutor reads the note once it stops talking, often right after its check question.
+
+    Gemini Live takes every note as a user turn, so the note itself says that the
+    learner has not spoken: otherwise the tutor judges the mark as their answer.
+    """
+    _, _, tutor = await run(tmp_path, circle_around_juez())
+
+    [note] = tutor.notes
+    assert "The learner has not said anything" in note
+    assert "not an answer" in note
 
 
 async def test_the_mark_goes_on_the_board_as_the_learners(tmp_path):
