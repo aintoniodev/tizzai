@@ -17,8 +17,10 @@ The server runs one session at a time (one learner). Devices reach it two ways:
   Pipecat's offer route drops the offer's request data, so the choice cannot travel
   with the offer.
 - **Voice** (one device at a time): Pipecat's SmallWebRTC offer at
-  ``/api/offer?session_id=<device id>``. Each voice connection runs its own pipeline
-  and speech-to-speech connection on the shared session. A new voice connection takes
+  ``/api/offer?session_id=<device id>``, or Pipecat's WebSocket transport at
+  ``/api/voice`` where WebRTC's UDP cannot get through (ADR-0007). Each voice
+  connection runs its own pipeline and speech-to-speech connection on the shared
+  session. A new voice connection takes
   the voice: the previous one is stopped, which moves the microphone and speaker.
 
 Messages from the server on the board WebSocket, besides board operations and
@@ -45,6 +47,7 @@ import asyncio
 import json
 import sys
 from collections.abc import Awaitable, Callable, Sequence
+from contextlib import suppress
 
 from fastapi import APIRouter, Body, FastAPI, WebSocket, WebSocketDisconnect
 from fastapi.responses import JSONResponse
@@ -53,8 +56,10 @@ from pipecat.audio.vad.silero import SileroVADAnalyzer
 from pipecat.pipeline.worker import PipelineParams, PipelineWorker, ProcessorUnusablePolicy
 from pipecat.runner.types import RunnerArguments
 from pipecat.runner.utils import create_transport
+from pipecat.serializers.protobuf import ProtobufFrameSerializer
 from pipecat.services.llm_service import LLMService
 from pipecat.transports.base_transport import TransportParams
+from pipecat.transports.websocket.fastapi import FastAPIWebsocketParams
 from pipecat.workers.runner import WorkerRunner
 
 from tizzai.board import BOARD_OP, BOARD_SNAPSHOT, BoardError
@@ -70,8 +75,21 @@ CUT = "cut"
 PRESENT_LEAD_SECONDS = 0.08
 EMPTY_BOARD = {"type": BOARD_SNAPSHOT, "session": None, "seq": 0, "ops": []}
 
+# Gemini Live hears 16 kHz and speaks 24 kHz: the pipeline's defaults, which WebRTC
+# uses. The WebSocket voice (ADR-0007) names them, since its client sends and plays
+# raw PCM at whatever rate it is told; protobuf is what Pipecat's client speaks.
+AUDIO_IN_SAMPLE_RATE = 16000
+AUDIO_OUT_SAMPLE_RATE = 24000
+
 transport_params = {
     "webrtc": lambda: TransportParams(audio_in_enabled=True, audio_out_enabled=True),
+    "websocket": lambda: FastAPIWebsocketParams(
+        audio_in_enabled=True,
+        audio_out_enabled=True,
+        audio_in_sample_rate=AUDIO_IN_SAMPLE_RATE,
+        audio_out_sample_rate=AUDIO_OUT_SAMPLE_RATE,
+        serializer=ProtobufFrameSerializer(),
+    ),
 }
 
 
@@ -469,6 +487,9 @@ def voice_bot(
 async def _hang_up(runner_args: RunnerArguments) -> None:
     if connection := getattr(runner_args, "webrtc_connection", None):
         await connection.disconnect()
+    if websocket := getattr(runner_args, "websocket", None):
+        with suppress(Exception):
+            await websocket.close()
 
 
 def serve(
@@ -478,7 +499,7 @@ def serve(
     identity: IdentityStore | None = None,
     open_pairing: bool = False,
 ) -> None:
-    """Run Pipecat's runner (WebRTC) with the live routes, until the server stops.
+    """Run Pipecat's runner (WebRTC) with the live routes and WebSocket voice, until it stops.
 
     The legacy board routes (add_board_routes) are not mounted here: every
     production device uses the authenticated /api/live protocol.
@@ -492,7 +513,9 @@ def serve(
         app.include_router(router)
     if identity is None:
         identity = IdentityStore()
-    add_live_routes(app, host, identity, open_pairing=open_pairing)
+    # The voice over WebRTC (/api/offer) and over a WebSocket (/api/voice, ADR-0007)
+    # run the same bot: the runner picks the transport from what the device opened.
+    add_live_routes(app, host, identity, open_pairing=open_pairing, voice=bot)
     if "-t" not in sys.argv and "--transport" not in sys.argv:
         sys.argv += ["--transport", "webrtc"]
     sys.modules["__main__"].bot = bot  # Pipecat's runner looks for bot() in __main__

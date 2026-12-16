@@ -7,10 +7,12 @@ import base64
 import json
 import os
 import secrets
+from collections.abc import Awaitable, Callable
 from contextlib import suppress
 
 from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import JSONResponse
+from pipecat.runner.types import RunnerArguments, WebSocketRunnerArguments
 
 from tizzai.host import LiveLink, SessionHost, SessionRunning
 from tizzai.lesson import LessonError
@@ -198,8 +200,13 @@ def add_live_routes(
     *,
     open_pairing: bool = False,
     guard_offer: bool = True,
+    voice: Callable[[RunnerArguments], Awaitable[None]] | None = None,
 ) -> None:
-    """Install pairing, device, live WebSocket and the offer guard on ``app``."""
+    """Install pairing, device, live WebSocket and the offer guard on ``app``.
+
+    With ``voice`` (the runner's ``bot``), also the voice over a WebSocket at
+    ``/api/voice`` (ADR-0007), for a paired device with the ``voice`` capability.
+    """
     live_sockets: dict[str, set[WebSocket]] = {}
 
     @app.get("/api/live/health")
@@ -371,6 +378,28 @@ def add_live_routes(
             if not live_sockets.get(device):
                 live_sockets.pop(device, None)
             host.disconnect_live(link)
+
+    if voice is not None:
+
+        @app.websocket("/api/voice")
+        async def voice_socket(websocket: WebSocket) -> None:
+            # The same rules as /api/offer: a paired device with the voice capability,
+            # and a session_id, if given, must name that device.
+            await websocket.accept()
+            claims = identity.verify_token(websocket.cookies.get(DEVICE_COOKIE))
+            if claims is None:
+                await _safe_close(websocket, 4401)
+                return
+            device = str(claims["device"])
+            supplied = websocket.query_params.get("session_id")
+            if "voice" not in claims.get("capabilities", []) or supplied not in (None, device):
+                await _safe_close(websocket, 4403)
+                return
+            await voice(
+                WebSocketRunnerArguments(
+                    websocket=websocket, transport_type="websocket", session_id=device
+                )
+            )
 
     if guard_offer:
 
