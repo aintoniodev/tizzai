@@ -1,9 +1,11 @@
 # What the fake tutor does in the board tests (server: tizzai.fake_server).
-# The lessons are the files in lessons/; a session with no lesson chosen gives the
+# The lessons are the files in lessons/ and private/; a session with no lesson chosen gives the
 # default one. Each voice connection plays the next reply of the session's lesson:
 # the first device to take the voice plays the first one, the device the voice moves
 # to plays the second.
 lessons: lessons
+# Private lessons, copied outside the repository when the server starts.
+private: private
 default: tres-formas
 replies:
   tres-formas:
