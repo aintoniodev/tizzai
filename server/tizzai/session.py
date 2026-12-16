@@ -20,7 +20,7 @@ from pipecat.services.base_llm_extension import BaseLLMExtension
 from pipecat.services.llm_service import FunctionCallParams, LLMService
 
 from tizzai import tutor
-from tizzai.board import Board
+from tizzai.board import Board, BoardError
 from tizzai.lesson import Lesson, LessonError, Segment, lesson_id, load_lesson
 from tizzai.trace import Trace, TraceObserver
 
@@ -58,6 +58,9 @@ class Session:
         self._misses: dict[str, int] = {}  # missed answers to each segment's check question
         self.trace.record("session_started", lesson=lesson.id, model=model)
         self.context = LLMContext()
+        # What each tool call did, by tool call id, until its handler tells the tutor.
+        self._results: dict[str, dict] = {}
+        self._started = False
 
     @property
     def trace_path(self) -> Path:
@@ -81,10 +84,13 @@ class Session:
     ) -> Pipeline:
         """The session pipeline around a speech-to-speech service."""
         s2s.add_extension(BoardRelay(self))
-        s2s.register_function(tutor.DRAW_SHAPE, self._draw_shape, cancel_on_interruption=False)
-        for name in (tutor.GO_TO_SEGMENT, tutor.ASK_CHECK_QUESTION):
-            s2s.register_function(name, self._segment_tool, cancel_on_interruption=False)
-        s2s.register_function(tutor.START_RECAP, self._start_recap, cancel_on_interruption=False)
+        for name in (
+            *tutor.BOARD_TOOLS,
+            tutor.GO_TO_SEGMENT,
+            tutor.ASK_CHECK_QUESTION,
+            tutor.START_RECAP,
+        ):
+            s2s.register_function(name, self._tool_result, cancel_on_interruption=False)
         s2s.register_function(
             tutor.ANSWER_MISSED, self._answer_missed, cancel_on_interruption=False
         )
@@ -93,11 +99,25 @@ class Session:
         return Pipeline([p for p in processors if p is not None])
 
     async def start(self, worker: PipelineWorker) -> None:
-        """Start giving the lesson: the device is ready to hear the tutor and show the board."""
-        self.context.add_message(
-            {"role": "developer", "content": "The learner is ready. Start the lesson now."}
-        )
+        """Start giving the lesson, or go on with it: a voice device is ready to hear the tutor.
+
+        A session outlives its voice connections. When the voice moves to another
+        device, a new pipeline starts on the same context, so the tutor goes on
+        from where it stopped instead of starting over.
+        """
+        if self._started:
+            content = (
+                "The learner's voice now comes from another device. "
+                "Go on with the lesson from where you stopped; do not start over."
+            )
+        else:
+            content = "The learner is ready. Start the lesson now."
+        self._started = True
+        self.context.add_message({"role": "developer", "content": content})
         await worker.queue_frames([LLMRunFrame()])
+
+    def voice_device_changed(self, device: str | None) -> None:
+        self.trace.record("voice_device", device=device)
 
     def end(self) -> None:
         self._end_segment()
@@ -148,61 +168,120 @@ class Session:
         self.trace.record("hint", segment=segment.id, text=text)
         return tutor.hint(text)
 
+    # The connection to the speech-to-speech service.
+
+    def connection_closing(self, time_left: float | None) -> None:
+        """The service has said it will close the connection in ``time_left`` seconds."""
+        self.trace.record("connection_closing", time_left=time_left)
+
+    def reconnecting(self, reason: str, resumption_handle: str | None) -> None:
+        """The service is opening a new connection, resuming with ``resumption_handle``.
+
+        The board lives on the server, so it carries on as it is.
+        """
+        self.trace.record("reconnection", reason=reason, resumption_handle=resumption_handle)
+
+    def resume_note(self) -> str:
+        """What the tutor is told when a reconnection cut it off mid-reply."""
+        drawn = {op["shape"]["id"] for op in self.board.ops if op["op"] == "add-shape"}
+        segment = self.current_segment
+        shapes = [s for seg in self.lesson.segments for s in seg.shapes]
+        on_board = ", ".join(f'"{s.id}"' for s in shapes if s.id in drawn)
+        to_draw = [
+            f'call {tutor.DRAW_SHAPE} with shape_id "{line.names}" just before you say: '
+            f'"{line.say}"'
+            for line in (segment.script if segment else ())
+            if line.names and line.names not in drawn
+        ]
+        note = (
+            "The connection dropped while you were speaking and is back now. Carry on "
+            "with the segment from the sentence where you stopped; do not start it again."
+        )
+        if segment:
+            note += f' You were giving segment "{segment.id}": {segment.idea}'
+        if on_board:
+            note += f" Already on the board, so do not draw them again: {on_board}."
+        if to_draw:
+            note += " Still to draw: " + "; ".join(to_draw) + "."
+        else:
+            note += " If you had already finished the segment, wait for the learner."
+        return note
+
     def apply_tool_call(self, call: FunctionCallFromLLM) -> dict | None:
         """Apply a tutor tool call to the session; return the board operation, if any."""
         arguments = dict(call.arguments)
         self.trace.record("tool_call", name=call.function_name, arguments=arguments)
         if call.function_name == tutor.GO_TO_SEGMENT:
-            self.go_to_segment(
-                str(arguments.get("segment_id")),
-                learner_asked=arguments.get("learner_asked") is True,
-            )
+            segment_id = str(arguments.get("segment_id"))
+            learner_asked = arguments.get("learner_asked") is True
+            if self.go_to_segment(segment_id, learner_asked=learner_asked):
+                self._results[call.tool_call_id] = {"ok": True}
+            else:
+                error = f"no segment {segment_id!r} in this lesson"
+                self._results[call.tool_call_id] = {"ok": False, "error": error}
             return None
         if call.function_name == tutor.START_RECAP:
             self._end_segment()
             self.trace.record("recap_started")
             op = self.board.fit_board()
+            self._results[call.tool_call_id] = {"ok": True}
             self.trace.record("board_op", op=op)
             return op
         if call.function_name == tutor.ASK_CHECK_QUESTION:
-            self.trace.record("check_question", segment=arguments.get("segment_id"))
+            segment_id = str(arguments.get("segment_id"))
+            if any(s.id == segment_id for s in self.lesson.segments):
+                self.trace.record("check_question", segment=segment_id)
+                self._results[call.tool_call_id] = {"ok": True}
+            else:
+                error = f"no segment {segment_id!r} in this lesson"
+                self._results[call.tool_call_id] = {"ok": False, "error": error}
             return None
-        if call.function_name != tutor.DRAW_SHAPE:
+        try:
+            op = self._board_op(call.function_name, arguments)
+        except BoardError as error:
+            self._results[call.tool_call_id] = {"ok": False, "error": str(error)}
+            self.trace.record("tool_refused", name=call.function_name, error=str(error))
             return None
-        shape = self.lesson.shape(str(arguments.get("shape_id")))
-        if shape is None:
-            return None
-        op = self.board.add_shape(shape)
-        self.trace.record("board_op", op=op)
+        self._results[call.tool_call_id] = {"ok": True}
+        if op is not None:
+            self.trace.record("board_op", op=op)
         return op
 
-    async def _draw_shape(self, params: FunctionCallParams) -> None:
-        # BoardRelay has already drawn the shape when the call arrived; this
-        # handler only tells the tutor how it went.
-        shape_id = params.arguments.get("shape_id")
-        if self.lesson.shape(str(shape_id)) is None:
-            result = {"ok": False, "error": f"no shape {shape_id!r} in this lesson"}
-        else:
-            result = {"ok": True}
+    def _board_op(self, name: str, arguments: dict) -> dict | None:
+        board = self.board
+        if name == tutor.DRAW_SHAPE:
+            shape_id = str(arguments.get("shape_id"))
+            shape = self.lesson.shape(shape_id)
+            if shape is None:
+                raise BoardError(f"no shape {shape_id!r} in this lesson")
+            return board.add_shape(shape)
+        if name == tutor.SIGNAL_SHAPE:
+            return board.signal(
+                str(arguments.get("shape_id")), str(arguments.get("mark", "circle"))
+            )
+        if name == tutor.CLEAR_SIGNAL:
+            return board.clear_signal()
+        if name == tutor.CROSS_OUT:
+            return board.cross_out(str(arguments.get("shape_id")))
+        if name == tutor.CONNECT_SHAPES:
+            label = arguments.get("label")
+            return board.connect(
+                str(arguments.get("from_shape_id")),
+                str(arguments.get("to_shape_id")),
+                str(label) if label else None,
+            )
+        if name == tutor.MOVE_VIEW:
+            return board.move_view(str(arguments.get("shape_id")))
+        return None
+
+    async def _tool_result(self, params: FunctionCallParams) -> None:
+        # BoardRelay has already applied the call when it arrived; this handler
+        # only tells the tutor how it went.
+        result = self._results.pop(params.tool_call_id, {"ok": False, "error": "unknown call"})
         # WHEN_IDLE (run_llm=True): Gemini goes on speaking once the result is in.
         # SILENT (run_llm=False) left both 3.8 Live and 4 Live quiet after the
         # first draw call in the live test.
         await params.result_callback(result, properties=FunctionCallResultProperties(run_llm=True))
-
-    async def _segment_tool(self, params: FunctionCallParams) -> None:
-        # BoardRelay has already applied the call to the session when it arrived.
-        segment_id = params.arguments.get("segment_id")
-        if any(s.id == segment_id for s in self.lesson.segments):
-            result = {"ok": True}
-        else:
-            result = {"ok": False, "error": f"no segment {segment_id!r} in this lesson"}
-        await params.result_callback(result, properties=FunctionCallResultProperties(run_llm=True))
-
-    async def _start_recap(self, params: FunctionCallParams) -> None:
-        # BoardRelay has already shown the whole board when the call arrived.
-        await params.result_callback(
-            {"ok": True}, properties=FunctionCallResultProperties(run_llm=True)
-        )
 
     async def _answer_missed(self, params: FunctionCallParams) -> None:
         result = self.answer_missed(str(params.arguments.get("segment_id")))

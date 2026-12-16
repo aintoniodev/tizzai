@@ -36,15 +36,23 @@ function outside(boxes: Box[], width: number, height: number) {
     .map((b) => b.id);
 }
 
-test("the recap moves the view so that the whole board fits on screen", async ({ page }) => {
+test.beforeEach(async ({ page, request }) => {
+  // An empty session; the board has heard from the server before the test sends it operations.
+  expect((await request.post("/api/test/reset")).ok()).toBe(true);
   await page.goto("/");
-  await page.waitForFunction(() => window.__tizzai !== undefined);
+  await expect(page.getByTestId("voice")).toHaveText("Nadie tiene la voz");
+});
 
+test("the recap moves the view so that the whole board fits on screen", async ({ page }) => {
   await page.evaluate((all) => all.slice(0, -1).forEach((op) => window.__tizzai!.receive(op)), ops);
+  // Each shape is drawn stroke by stroke before it is committed to the board.
+  await page.waitForFunction(() => window.__tizzai!.idle());
   const before = await onScreen(page);
+  expect(before.boxes).toHaveLength(6);
   expect(outside(before.boxes, before.width, before.height)).not.toEqual([]);
 
   await page.evaluate((op) => window.__tizzai!.receive(op), ops.at(-1));
+  await page.waitForFunction(() => window.__tizzai!.idle());
 
   await expect
     .poll(async () => {

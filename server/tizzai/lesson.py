@@ -24,6 +24,10 @@ A lesson file is YAML. Its id is its file name without ``.yaml``::
           script:
             - say: Imagina que el juez pone un sello …
               names: sello
+    sources:                              # what the lesson is based on (optional here;
+      - title: Evals for AI Engineers     #   `tizzai-check` requires at least one)
+        author: Shreya Shankar y Hamel Husain   # optional
+        url: https://…                    # optional
 
 :func:`load_lesson` checks the file and refuses a broken lesson with every problem
 it found, so a broken lesson never reaches a session. Shape ids are unique across
@@ -41,11 +45,12 @@ import yaml
 LANGUAGES = ("es", "en")
 SHAPE_KINDS = ("rectangle", "ellipse", "diamond")
 
-_LESSON_FIELDS = ("title", "language", "thread", "segments")
+_LESSON_FIELDS = ("title", "language", "thread", "segments", "sources")
 _SEGMENT_FIELDS = ("id", "idea", "shapes", "script", "check_question", "hints", "another_way")
 _ANOTHER_WAY_FIELDS = ("shapes", "script")
 _SHAPE_FIELDS = ("id", "kind", "label", "x", "y")
 _LINE_FIELDS = ("say", "names")
+_SOURCE_FIELDS = ("title", "author", "url")
 
 
 class LessonError(Exception):
@@ -103,12 +108,22 @@ class Segment:
 
 
 @dataclass(frozen=True)
+class Source:
+    """A work a lesson is based on; the lesson explains it in its own words, never copies it."""
+
+    title: str
+    author: str | None = None
+    url: str | None = None
+
+
+@dataclass(frozen=True)
 class Lesson:
     id: str
     title: str
     language: str
     thread: str
     segments: tuple[Segment, ...]
+    sources: tuple[Source, ...] = ()
 
     def shape(self, shape_id: str) -> Shape | None:
         for segment in self.segments:
@@ -164,6 +179,7 @@ def load_lesson(path: Path | str) -> Lesson:
             )
             for seg in raw["segments"]
         ),
+        sources=tuple(Source(**source) for source in raw.get("sources") or ()),
     )
 
 
@@ -188,6 +204,8 @@ def check_lesson(raw: dict) -> list[str]:
         problems.append("the lesson has no narrative thread")
     elif _sentences(thread) != 1:
         problems.append("the narrative thread must be one sentence")
+
+    problems += _check_sources(raw.get("sources"))
 
     segments = raw.get("segments")
     if not isinstance(segments, list) or not segments:
@@ -255,6 +273,22 @@ def _check_drawing(raw: dict, name: str, defined: set[str]) -> list[str]:
         names = line.get("names")
         if names is not None and names not in defined:
             problems.append(f"{name} names shape {names!r}, which is not defined")
+    return problems
+
+
+def _check_sources(sources) -> list[str]:
+    if sources is None:
+        return []
+    if not isinstance(sources, list) or not all(isinstance(s, dict) for s in sources):
+        return ["sources must be a list of sources, each with a title"]
+    problems = []
+    for index, source in enumerate(sources, start=1):
+        problems += _unknown_fields(source, _SOURCE_FIELDS, f"source {index}")
+        if not _text(source.get("title")):
+            problems.append(f"source {index} has no title")
+        for field in ("author", "url"):
+            if field in source and not _text(source[field]):
+                problems.append(f"source {index} needs text for {field}")
     return problems
 
 

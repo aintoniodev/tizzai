@@ -38,3 +38,6 @@ segments:
           names: sello
         - say: Lee la respuesta y le pone «pasa» o «no pasa».
         - say: Él no escribe nada nuevo. Solo decide.
+sources:
+  - title: Evals for AI Engineers, capítulo sobre jueces LLM
+    author: Shreya Shankar y Hamel Husain

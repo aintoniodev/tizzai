@@ -1,0 +1,153 @@
+"""`tizzai-check`: the command a lesson author (or the lesson skill) runs on a lesson file.
+
+It runs the same checker a session runs, and adds what an author owes on top: sources,
+and, for a private lesson, a place outside the repository (ADR-0004).
+"""
+
+import subprocess
+from pathlib import Path
+
+from tizzai.check import main
+from tizzai.config import REPO_ROOT
+
+LESSON = """\
+title: Una lección de prueba
+language: es
+thread: Primero vemos la respuesta y luego quién la juzga.
+segments:
+  - id: respuesta
+    idea: El modelo da una respuesta.
+    shapes:
+      - {id: respuesta, kind: rectangle, label: Respuesta, x: 100, y: 100}
+    script:
+      - say: Empezamos por la respuesta.
+        names: respuesta
+    check_question: Con tus palabras, ¿de dónde sale la respuesta?
+    hints:
+      - Mira el rectángulo.
+    another_way:
+      shapes:
+        - {id: modelo, kind: diamond, label: Modelo, x: 100, y: 400}
+      script:
+        - say: El modelo escribe la respuesta.
+          names: modelo
+sources:
+  - title: Un libro de prueba
+"""
+
+
+def write(folder: Path, text: str, name: str = "prueba") -> Path:
+    path = folder / f"{name}.yaml"
+    path.write_text(text, encoding="utf-8")
+    return path
+
+
+def test_a_good_lesson_passes(tmp_path, capsys):
+    assert main([str(write(tmp_path, LESSON))]) == 0
+    assert capsys.readouterr().out == f"ok prueba ({tmp_path / 'prueba.yaml'})\n"
+
+
+def test_a_broken_lesson_fails_with_every_problem(tmp_path, capsys):
+    broken = LESSON.replace("    hints:\n      - Mira el rectángulo.\n", "").replace(
+        "language: es", "language: fr"
+    )
+    assert main([str(write(tmp_path, broken))]) == 1
+    assert capsys.readouterr().out == (
+        "broken prueba:\n"
+        "  - unknown language 'fr'; use one of: es, en\n"
+        "  - segment 'respuesta' has no hints\n"
+    )
+
+
+def test_a_lesson_that_lists_no_sources_fails(tmp_path, capsys):
+    without = LESSON.replace("sources:\n  - title: Un libro de prueba\n", "")
+    assert main([str(write(tmp_path, without))]) == 1
+    assert capsys.readouterr().out == "broken prueba:\n  - the lesson lists no sources\n"
+
+
+def test_several_lessons_fail_if_any_fails(tmp_path, capsys):
+    good = write(tmp_path, LESSON, "buena")
+    bad = write(tmp_path, "title: [sin cerrar\n", "mala")
+    assert main([str(good), str(bad)]) == 1
+    out = capsys.readouterr().out
+    assert out.startswith(f"ok buena ({good})\nbroken mala:\n  - not valid YAML")
+
+
+def test_a_private_lesson_inside_the_repository_is_refused(capsys):
+    inside = REPO_ROOT / "lessons" / "juez-en-dos-trazos.yaml"
+    assert main(["--private", str(inside)]) == 1
+    assert (
+        "  - a private lesson must live outside the repository (ADR-0004); "
+        "write it to the folder `tizzai-check --private-folder` prints\n"
+    ) in capsys.readouterr().out
+
+
+def test_a_private_lesson_outside_the_repository_passes(tmp_path):
+    assert main(["--private", str(write(tmp_path, LESSON))]) == 0
+
+
+def test_the_private_folder_is_printed_from_the_configuration(tmp_path, monkeypatch, capsys):
+    folder = tmp_path / "privadas"
+    folder.mkdir()
+    monkeypatch.setenv("TIZZAI_PRIVATE_LESSONS", str(folder))
+    assert main(["--private-folder"]) == 0
+    assert capsys.readouterr().out == f"{folder}\n"
+
+
+def test_no_private_folder_configured_is_an_error(monkeypatch, capsys):
+    monkeypatch.setenv("TIZZAI_PRIVATE_LESSONS", "")
+    assert main(["--private-folder"]) == 1
+    assert "TIZZAI_PRIVATE_LESSONS is not set" in capsys.readouterr().err
+
+
+def test_a_private_folder_inside_the_repository_is_an_error(monkeypatch, capsys):
+    monkeypatch.setenv("TIZZAI_PRIVATE_LESSONS", str(REPO_ROOT / "lessons"))
+    assert main(["--private-folder"]) == 1
+    assert "outside the repository" in capsys.readouterr().err
+
+
+def test_the_command_is_installed_and_checks_the_repository_lessons():
+    lessons = sorted(str(p) for p in (REPO_ROOT / "lessons").glob("*.yaml"))
+    done = subprocess.run(
+        ["uv", "run", "tizzai-check", *lessons], cwd=REPO_ROOT, capture_output=True, text=True
+    )
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert done.stdout.count("ok ") == len(lessons)
+
+
+def test_a_shape_no_sentence_names_fails_because_it_would_never_be_drawn(tmp_path, capsys):
+    unnamed = LESSON.replace(
+        "x: 100, y: 100}\n",
+        "x: 100, y: 100}\n      - {id: juez, kind: ellipse, label: Juez, x: 400, y: 100}\n",
+    )
+    assert main([str(write(tmp_path, unnamed))]) == 1
+    assert capsys.readouterr().out == (
+        "broken prueba:\n  - shape 'juez' is never named, so the tutor never draws it\n"
+    )
+
+
+def test_straight_double_quotes_fail_because_they_break_the_tutors_steps(tmp_path, capsys):
+    quoted = LESSON.replace("Empezamos por la respuesta.", 'Empezamos por la "respuesta".')
+    assert main([str(write(tmp_path, quoted))]) == 1
+    assert capsys.readouterr().out == (
+        "broken prueba:\n  - segment 'respuesta' uses straight double quotes; write « » instead\n"
+    )
+
+
+def test_a_shape_of_another_way_its_script_never_names_fails(tmp_path, capsys):
+    unnamed = LESSON.replace(
+        "        - say: El modelo escribe la respuesta.\n          names: modelo\n",
+        "        - say: El modelo escribe la respuesta.\n",
+    )
+    assert main([str(write(tmp_path, unnamed))]) == 1
+    assert capsys.readouterr().out == (
+        "broken prueba:\n  - shape 'modelo' is never named, so the tutor never draws it\n"
+    )
+
+
+def test_straight_double_quotes_in_another_way_fail(tmp_path, capsys):
+    quoted = LESSON.replace("El modelo escribe la respuesta.", 'El "modelo" escribe la respuesta.')
+    assert main([str(write(tmp_path, quoted))]) == 1
+    assert capsys.readouterr().out == (
+        "broken prueba:\n  - segment 'respuesta' uses straight double quotes; write « » instead\n"
+    )

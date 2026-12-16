@@ -10,7 +10,10 @@ started on the server's monotonic clock, and ``type``. Event types so far:
 - ``tutor_started_speaking`` / ``tutor_stopped_speaking``: tutor audio started or
   stopped playing out of the output transport.
 - ``tool_call``: ``name``, ``arguments``.
-- ``board_op``: ``op``, the board operation sent to the devices.
+- ``board_op``: ``op``, the board operation sent to the devices (see
+  :mod:`tizzai.board` for the operations).
+- ``tool_refused``: ``name``, ``error``: a tool call the board could not take,
+  such as a signal on a shape not drawn yet. No board operation follows it.
 - ``segment_started`` / ``segment_ended``: ``segment``. A segment starts when the
   tutor goes to it and ends when it goes to another one, at the recap, or when the
   session ends. Both carry ``learner_asked: true`` when the learner asked for the
@@ -23,6 +26,14 @@ started on the server's monotonic clock, and ``type``. Event types so far:
 - ``recap_started``. Followed by the ``fit-board`` board operation.
 - ``learner_said``: ``text``.
 - ``interruption``.
+- ``voice_device``: ``device``, the device that now carries the microphone and
+  speaker (``None`` when no device does).
+- ``connection_closing``: ``time_left`` (seconds, or null): Gemini Live has said
+  it will close the connection (GoAway).
+- ``reconnection``: ``reason`` (``go_away``, ``connection_lost`` or
+  ``setup_changed``) and ``resumption_handle`` (null when there was none, and
+  Gemini starts a new session seeded from the conversation so far). Written as
+  the new connection opens; the board and the trace carry on across it.
 - ``session_ended``.
 
 The trace never leaves the machine; sessions are written under ``sessions/``,

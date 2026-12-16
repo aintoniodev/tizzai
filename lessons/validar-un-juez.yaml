@@ -1,11 +1,12 @@
-# How an LLM judge is validated against human labels. Written in our own words.
+# How an LLM judge is validated against human labels, and how its pass rate is corrected.
+# Prepared with the prepare-lesson skill. Written in our own words.
 # The format is described in server/tizzai/lesson.py; the lesson's id is this file's name.
 title: Cómo se valida un juez LLM
 language: es
-thread: Un juez LLM solo merece confianza si lo comparas con etiquetas humanas, mides cuánto acierta en cada clase y corriges con eso su tasa de aprobados.
+thread: Un juez LLM solo merece confianza si lo comparas con etiquetas humanas, mides cuánto acierta con los casos buenos y con los malos, y usas esas medidas para corregir la tasa de aprobados que te da.
 segments:
   - id: etiquetas-humanas
-    idea: Para fiarte de un juez, lo comparas con etiquetas que pone una persona sobre los mismos casos.
+    idea: Para fiarte de un juez, lo comparas con las etiquetas que pone una persona sobre los mismos casos.
     shapes:
       - {id: casos, kind: rectangle, label: Casos, x: 80, y: 80}
       - {id: persona, kind: ellipse, label: Persona, x: 380, y: 0}
@@ -17,11 +18,13 @@ segments:
         names: persona
       - say: El juez lee los mismos casos y también decide.
         names: juez
-      - say: Si los dos coinciden casi siempre, el juez empieza a ser útil.
+      - say: La persona es la referencia que el juez intenta imitar.
+        names: persona
+      - say: Comparando sus decisiones caso a caso, ves dónde acierta el juez y dónde falla.
     check_question: Con tus palabras, ¿por qué necesitas las etiquetas de una persona para fiarte del juez?
     hints:
       - Sin algo con lo que comparar, ¿cómo sabrías si el juez se equivoca?
-      - Piensa en la persona como la referencia que el juez intenta imitar.
+      - Piensa en qué papel hace la persona frente al juez.
     another_way:
       shapes:
         - {id: examen, kind: rectangle, label: Examen corregido, x: 1100, y: 40}
@@ -39,21 +42,21 @@ segments:
       - say: Mira solo los casos que la persona aprueba.
         names: buenos
       - say: De esos, cuenta cuántos aprueba también el juez.
-      - say: Esa fracción es la tasa de verdaderos positivos.
+      - say: Esa fracción es la tasa de verdaderos positivos, o TPR.
         names: tpr
-      - say: Si es baja, el juez suspende cosas que están bien.
-    check_question: Explícame qué mide la tasa de verdaderos positivos y sobre qué casos se calcula.
+      - say: Si la TPR es baja, el juez suspende cosas que están bien.
+    check_question: Explícame qué mide la TPR y sobre qué casos se calcula.
     hints:
       - Fíjate en qué casos miramos primero.
       - Solo cuentan los casos que la persona aprobó. ¿Qué preguntamos sobre ellos?
     another_way:
       shapes:
-        - {id: diez-buenos, kind: ellipse, label: 8 de 10 buenos aprobados, x: 1100, y: 300}
+        - {id: ocho-de-diez, kind: ellipse, label: 8 de 10 buenos aprobados, x: 1100, y: 300}
       script:
         - say: Imagina diez casos que la persona aprueba.
         - say: El juez aprueba ocho de esos diez.
-          names: diez-buenos
-        - say: Su tasa de verdaderos positivos es ocho de cada diez.
+          names: ocho-de-diez
+        - say: Su TPR es ocho de cada diez.
   - id: tasa-de-verdaderos-negativos
     idea: La tasa de verdaderos negativos es la parte de los casos malos que el juez también suspende.
     shapes:
@@ -63,48 +66,85 @@ segments:
       - say: Ahora mira los casos que la persona suspende.
         names: malos
       - say: De esos, cuenta cuántos suspende también el juez.
-      - say: Esa fracción es la tasa de verdaderos negativos.
+      - say: Esa fracción es la tasa de verdaderos negativos, o TNR.
         names: tnr
-      - say: Si es baja, el juez deja pasar cosas que están mal.
-      - say: Hacen falta las dos tasas, porque un juez puede ser bueno en una y malo en la otra.
+      - say: Si la TNR es baja, el juez deja pasar cosas que están mal.
+      - say: Un juez que lo aprueba todo tiene una TPR perfecta y una TNR de cero.
         names: tpr
-    check_question: ¿Por qué no basta con medir la tasa de verdaderos positivos?
+      - say: Por eso necesitas las dos tasas, y no solo una.
+    check_question: Con tus palabras, ¿por qué no basta con medir la TPR?
     hints:
-      - Imagina un juez que lo aprueba todo. ¿Qué tasa tendría bien y cuál mal?
-      - Una tasa mira los casos buenos y la otra los malos.
+      - Piensa otra vez en el juez que lo aprueba todo.
+      - Una tasa mira los casos buenos y la otra los malos. ¿Qué error se le escapa a cada una?
     another_way:
       shapes:
-        - {id: juez-generoso, kind: ellipse, label: Juez que aprueba todo, x: 1100, y: 540}
+        - {id: detector, kind: ellipse, label: Detector que nunca pita, x: 1100, y: 540}
       script:
-        - say: Imagina un juez que lo aprueba todo.
-          names: juez-generoso
-        - say: Con los casos buenos acierta siempre.
-        - say: Con los malos falla siempre, así que su tasa de verdaderos negativos es cero.
-  - id: corregir-la-tasa
-    idea: Con las dos tasas corriges la tasa de aprobados que da el juez para estimar la real.
+        - say: Piensa en un detector de humo que nunca pita.
+          names: detector
+        - say: Nunca da una falsa alarma, pero tampoco avisa cuando hay fuego.
+        - say: Ese fallo solo lo ves mirando los fuegos de verdad, y eso es lo que mide la TNR.
+  - id: tasa-sesgada
+    idea: En producción, la tasa de aprobados que da el juez arrastra sus errores y no es la real.
     shapes:
       - {id: observada, kind: rectangle, label: Aprobados según el juez, x: 760, y: 200}
-      - {id: corregida, kind: rectangle, label: Aprobados corregidos, x: 760, y: 440}
     script:
-      - say: En producción no tienes etiquetas, solo lo que dice el juez.
+      - say: En producción llegan miles de casos nuevos, sin etiquetas.
+      - say: Solo tienes lo que dice el juez, y cuentas cuántos aprueba.
         names: observada
-      - say: Esa tasa está sesgada por los errores del juez.
-      - say: Súmale la tasa de verdaderos negativos y réstale uno.
+      - say: Esa tasa de aprobados arrastra los errores del juez.
+      - say: Si su TNR es baja, deja pasar casos malos y la tasa sale inflada.
         names: tnr
-      - say: Divide entre la suma de las dos tasas menos uno.
+      - say: Si su TPR es baja, suspende casos buenos y la tasa sale hundida.
         names: tpr
-      - say: El resultado estima la tasa real de aprobados.
-        names: corregida
-      - say: Si las dos tasas suman poco más de uno, el juez apenas distingue y la corrección no sirve.
     check_question: Con tus palabras, ¿por qué no te quedas con la tasa de aprobados que da el juez tal cual?
     hints:
-      - Piensa en qué pasa con esa tasa cuando el juez se equivoca.
-      - Las dos tasas del juez te dicen cuánto se equivoca. ¿Para qué te sirve saberlo?
+      - Piensa en qué le pasa a esa tasa cuando el juez deja pasar un caso malo.
+      - Los dos errores del juez empujan la tasa en sentidos opuestos. ¿Hacia dónde empuja cada uno?
     another_way:
       shapes:
         - {id: termometro, kind: rectangle, label: Termómetro que marca de más, x: 1100, y: 780}
       script:
         - say: Piensa en un termómetro que siempre marca dos grados de más.
           names: termometro
-        - say: Si sabes cuánto se equivoca, corriges lo que marca.
-        - say: Con el juez pasa igual, y sus dos tasas te dicen cuánto corregir.
+        - say: Si te fías de lo que marca, crees que hace más calor del que hace.
+        - say: Con el juez pasa lo mismo, porque su tasa lleva dentro sus errores.
+  - id: corregir-la-tasa
+    idea: Con la TPR y la TNR corriges la tasa de aprobados del juez y estimas la real.
+    shapes:
+      - {id: corregida, kind: rectangle, label: Aprobados corregidos, x: 760, y: 440}
+    script:
+      - say: Las dos tasas te dicen cuánto se equivoca el juez, así que puedes deshacer el sesgo.
+      - say: A la tasa de aprobados del juez súmale la TNR y réstale uno.
+        names: tnr
+      - say: Divide ese resultado entre la TPR más la TNR menos uno.
+        names: tpr
+      - say: Lo que sale es tu estimación de la tasa real de aprobados.
+        names: corregida
+      - say: Un ejemplo con números redondos.
+      - say: El juez aprueba siete de cada diez casos, con una TPR de 0,9 y una TNR de 0,6.
+        names: observada
+      - say: Arriba te queda 0,3, abajo 0,5, y la tasa real ronda seis de cada diez.
+        names: corregida
+      - say: El juez la inflaba porque deja pasar casos malos.
+      - say: Ojo si la TPR y la TNR suman poco más de uno.
+      - say: Entonces el juez acierta casi al azar y la corrección no sirve.
+    check_question: Con tus palabras, ¿por qué conocer la TPR y la TNR te permite corregir la tasa que da el juez?
+    hints:
+      - Piensa en qué te dicen las dos tasas sobre los errores del juez.
+      - Si sabes cuántos casos malos deja pasar y cuántos buenos suspende, ¿qué puedes hacer con su recuento?
+    another_way:
+      shapes:
+        - {id: cien-casos, kind: rectangle, label: 100 casos, x: 1100, y: 1020}
+      script:
+        - say: Hazlo con cien casos, sesenta buenos y cuarenta malos.
+          names: cien-casos
+        - say: Con una TPR de 0,9, el juez aprueba cincuenta y cuatro de los buenos.
+        - say: Con una TNR de 0,6, deja pasar dieciséis de los malos.
+        - say: Aprueba setenta en total, aunque solo sesenta son buenos.
+        - say: La fórmula deshace justo esos errores y te devuelve el sesenta.
+sources:
+  - title: Evals for AI Engineers, capítulo sobre jueces LLM
+    author: Shreya Shankar y Hamel Husain
+  - title: Estimating prevalence from the results of a screening test (American Journal of Epidemiology, 1978)
+    author: W. J. Rogan y B. Gladen

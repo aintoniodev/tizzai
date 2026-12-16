@@ -1,21 +1,18 @@
 // The voice device: microphone and speaker through Pipecat's client over SmallWebRTC.
-// On the laptop (localhost) the browser allows the microphone without HTTPS.
+// On the laptop (localhost) the browser allows the microphone without HTTPS; other
+// devices need the board over HTTPS (Tailscale, see the README).
+// Connecting makes this device the voice device: the server stops the previous one.
 
 import { PipecatClient } from "@pipecat-ai/client-js";
 import { SmallWebRTCTransport } from "@pipecat-ai/small-webrtc-transport";
 
-export function voiceClient(
-  lesson: string,
-  handlers: {
-    onServerMessage: (data: unknown) => void;
-    onStatus: (status: string) => void;
-  },
-) {
+export function voiceClient(handlers: {
+  device: string;
+  onServerMessage: (data: unknown) => void;
+  onStatus: (status: string) => void;
+}) {
   const client = new PipecatClient({
-    // The offer names the chosen lesson; the server gives that lesson in this session.
-    transport: new SmallWebRTCTransport({
-      webrtcRequestParams: { endpoint: "/api/offer", requestData: { lesson } },
-    }),
+    transport: new SmallWebRTCTransport({ webrtcRequestParams: { endpoint: `/api/offer?session_id=${encodeURIComponent(handlers.device)}` } }),
     enableMic: true,
     enableCam: false,
     callbacks: {

@@ -25,14 +25,20 @@ async function board(page: Page): Promise<Element[]> {
   );
 }
 
-test("each board operation adds the tutor's shape with its label written on it", async ({ page }) => {
+test.beforeEach(async ({ page, request }) => {
+  // An empty session; the board has heard from the server before the test sends it operations.
+  expect((await request.post("/api/test/reset")).ok()).toBe(true);
   await page.goto("/");
-  await page.waitForFunction(() => window.__tizzai !== undefined);
+  await expect(page.getByTestId("voice")).toHaveText("Nadie tiene la voz");
+});
+
+test("each board operation adds the tutor's shape with its label written on it", async ({ page }) => {
 
   await page.evaluate(([a, b]) => {
     window.__tizzai!.receive(a);
     window.__tizzai!.receive(b);
   }, [respuesta, juez]);
+  await page.waitForFunction(() => window.__tizzai!.idle());
 
   const elements = await board(page);
   expect(elements.filter((e) => e.type !== "text").map((e) => [e.id, e.type])).toEqual([
@@ -44,13 +50,12 @@ test("each board operation adds the tutor's shape with its label written on it",
 });
 
 test("an operation received twice is applied once", async ({ page }) => {
-  await page.goto("/");
-  await page.waitForFunction(() => window.__tizzai !== undefined);
 
   await page.evaluate((op) => {
     window.__tizzai!.receive(op);
     window.__tizzai!.receive(op);
   }, respuesta);
+  await page.waitForFunction(() => window.__tizzai!.idle());
 
   expect((await board(page)).filter((e) => e.type === "rectangle")).toHaveLength(1);
 });
