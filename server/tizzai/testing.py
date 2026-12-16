@@ -372,6 +372,7 @@ class FakeTutor(LLMService):
         self._results: dict[str, asyncio.Future] = {}
         self._cut_ins: list[_CutIn] = []
         self._voice_on = asyncio.Event()  # the device is playing the tutor's voice
+        self._told = asyncio.Event()  # the session has told the tutor something
         self._reply_task: asyncio.Task | None = None
         self._left: list[Say | Call | _Missed] = []  # the reply in progress, steps not done yet
         self._cut: list[Say | Call | _Missed] | None = None  # what an interruption cut, to resume
@@ -400,6 +401,7 @@ class FakeTutor(LLMService):
             self.create_task(self._hear(frame))
         elif isinstance(frame, LLMMessagesAppendFrame):
             self.notes.extend(str(m.get("content", "")) for m in frame.messages)
+            self._told.set()
             await self.push_frame(frame, direction)
             if frame.run_llm:
                 # Gemini answers once nobody is talking; the fake answers at once.
@@ -441,9 +443,14 @@ class FakeTutor(LLMService):
         if self._reply_task:
             await asyncio.sleep(self._detect_seconds)
             if self._reply_task:  # still replying: the learner cuts it off
+                self._told.clear()
                 await self._cancel_reply()
                 self._cut_by_learner = True
                 await self.broadcast_interruption()
+                # The learner is still speaking when the session takes the cut and
+                # tells the tutor what the question is about, however late the cut
+                # came on a busy machine.
+                await self._told.wait()
         rest = speech.seconds - (asyncio.get_running_loop().time() - heard)
         await asyncio.sleep(max(rest, 0))
         await self.broadcast_frame(VADUserStoppedSpeakingFrame)
