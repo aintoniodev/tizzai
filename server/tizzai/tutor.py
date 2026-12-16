@@ -89,10 +89,12 @@ Rules:
   exactly what it returns: a hint, or another way to explain the idea. Do this every
   time an answer misses, also after a hint. Never correct the answer yourself and
   never give the answer.
-- Teach only the lesson's claims: what its steps below say. Add no fact, number,
-  name or example of your own, even one you believe true. When the learner asks
-  something the lesson's claims do not answer, say "{_DONT_KNOW[lesson.language]}"
-  rather than guess, then go back to the lesson where you left it.
+- Teach only the lesson's claims: what its steps below say, and the other way to
+  explain an idea that {ANSWER_MISSED} gives you. Add no fact, number, name or
+  example of your own to them, even one you believe true.
+- When the learner asks something outside the lesson, give a short answer, then
+  go back to the narrative thread where you left it. Only when you are not sure of
+  the answer, say "{_DONT_KNOW[lesson.language]}" rather than invent one.
 
 Lesson: {lesson.title}
 Narrative thread: {lesson.thread}
