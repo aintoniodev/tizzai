@@ -200,3 +200,28 @@ def test_a_mark_the_board_cannot_take_is_dropped_and_the_board_goes_on(tmp_path)
         assert ipad.receive_json()["seq"] == 2
 
     assert set(host.session.board.annotations) == {"lapiz-1"}
+
+
+def test_any_device_can_pause_and_resume_the_lesson_with_its_button(tmp_path):
+    client, host = server(tmp_path)
+    client.post("/api/session", json={"lesson": "juez-en-dos-trazos"})
+
+    # One event loop for both devices, as on the real server: a device's message
+    # wakes the other device's sender.
+    with (
+        client,
+        client.websocket_connect("/api/board?device=laptop") as laptop,
+        client.websocket_connect("/api/board?device=ipad") as ipad,
+    ):
+        for device in (laptop, ipad):
+            device.receive_json()  # the empty board
+            device.receive_json()  # who has the voice
+        ipad.send_json({"type": "pause"})
+        paused = laptop.receive_json()
+        assert ipad.receive_json() == paused
+        laptop.send_json({"type": "resume"})
+        resumed = ipad.receive_json()
+
+    assert (paused["op"], paused["reason"]) == ("freeze", "pause")
+    assert resumed["op"] == "unfreeze"
+    assert not host.session.paused

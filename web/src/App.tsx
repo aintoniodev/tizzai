@@ -7,6 +7,8 @@ import type { PipecatClient } from "@pipecat-ai/client-js";
 import {
   type BoardOp,
   BoardSequence,
+  type FreezeReason,
+  frozenBy,
   fromBoard,
   fromLearner,
   isBoardOp,
@@ -46,6 +48,9 @@ export function App() {
   const [lesson, setLesson] = useState("");
   const [linkState, setLinkState] = useState<LinkState>("conectando");
   const [voiceDevice, setVoiceDevice] = useState<string | null | undefined>(undefined); // undefined: not heard yet
+  // Why the board is frozen: the learner interrupted the tutor, or paused the lesson.
+  const [frozen, setFrozen] = useState<FreezeReason | null>(null);
+  const lastFreeze = useRef(0); // the seq of the last freeze taken
   const client = useRef<PipecatClient | null>(null);
   const link = useRef<ReturnType<typeof boardLink> | null>(null);
   const sequence = useRef(new BoardSequence());
@@ -85,16 +90,38 @@ export function App() {
         early.current.push(message);
         return;
       }
+      // A freeze acts at once, ahead of the strokes still queued, which then appear
+      // whole; an unfreeze waits its turn, unless a later freeze came first.
+      const take = (op: BoardOp) => {
+        if (op.op === "freeze") {
+          lastFreeze.current = op.seq;
+          strokes.freeze();
+          setFrozen(op.reason);
+        } else if (op.op === "unfreeze") {
+          enqueue(() => {
+            if (op.seq < lastFreeze.current) return;
+            strokes.unfreeze();
+            setFrozen(null);
+          });
+        } else {
+          enqueue(() => draw(api, strokes, marks.current, op));
+        }
+      };
       if (isBoardSnapshot(message)) {
         // The server's board replaces ours, at once; what the learner has not sent yet stays.
         generation.current += 1;
         strokes.finish();
         const ops = sequence.current.reset(message);
         const replayed = ops.filter((op) => op.seq <= message.seq);
+        const reason = frozenBy(replayed);
+        if (reason) strokes.freeze();
+        else strokes.unfreeze();
+        lastFreeze.current = Math.max(0, ...replayed.filter((op) => op.op === "freeze").map((op) => op.seq));
+        setFrozen(reason);
         enqueue(() => replay(api, strokes, marks.current, replayed));
-        for (const op of ops.filter((op) => op.seq > message.seq)) enqueue(() => draw(api, strokes, marks.current, op));
+        for (const op of ops.filter((op) => op.seq > message.seq)) take(op);
       } else if (isBoardOp(message)) {
-        for (const op of sequence.current.receive(message)) enqueue(() => draw(api, strokes, marks.current, op));
+        for (const op of sequence.current.receive(message)) take(op);
       } else if (isVoiceDevice(message)) {
         setVoiceDevice(message.device);
         // The voice moved to another device: let go of the microphone and speaker.
@@ -186,6 +213,8 @@ export function App() {
     await takeVoice();
   };
 
+  const pause = () => link.current?.send({ type: frozen === "pause" ? "resume" : "pause" });
+
   const voice =
     voiceDevice === undefined
       ? ""
@@ -223,6 +252,14 @@ export function App() {
         </span>
         <span data-testid="voice">{voice}</span>
         <span data-testid="status">{status}</span>
+        <span data-testid="frozen" data-reason={frozen ?? ""}>
+          {frozen === "pause" ? "En pausa" : frozen === "interruption" ? "Te escucho" : ""}
+        </span>
+        {(voiceDevice || frozen === "pause") && (
+          <button onClick={pause} data-testid="pause">
+            {frozen === "pause" ? "Seguir" : "Pausa"}
+          </button>
+        )}
         <label>
           Lección{" "}
           <select value={lesson} onChange={(e) => setLesson(e.target.value)} disabled={!!voiceDevice}>
@@ -310,7 +347,7 @@ async function draw(api: ExcalidrawImperativeAPI, strokes: StrokeLayer, marks: L
     case "cross-out": {
       const { elements, changed } = opElements(op, onBoard);
       if (elements.length === 0) return;
-      await bringIntoView(api, elements);
+      await bringIntoView(api, elements, strokes.frozen);
       await strokes.draw(strokeId(op), elements, changed);
       return;
     }
@@ -318,7 +355,7 @@ async function draw(api: ExcalidrawImperativeAPI, strokes: StrokeLayer, marks: L
       const shape = onBoard(op.shape_id);
       if (!shape) return;
       const elements = signalElements(op.shape_id, op.mark, shape);
-      await bringIntoView(api, [shape, ...elements]);
+      await bringIntoView(api, [shape, ...elements], strokes.frozen);
       await strokes.signal(op.shape_id, op.mark, elements);
       return;
     }
@@ -327,11 +364,11 @@ async function draw(api: ExcalidrawImperativeAPI, strokes: StrokeLayer, marks: L
       return;
     case "move-view": {
       const shape = onBoard(op.shape_id);
-      if (shape) await moveView(api, [shape]);
+      if (shape) await moveView(api, [shape], strokes.frozen);
       return;
     }
     case "fit-board":
-      await fitBoard(api);
+      await fitBoard(api, strokes.frozen);
       return;
   }
 }
@@ -352,27 +389,28 @@ function strokeId(op: BoardOp): string {
 const MOVE_MS = 300;
 
 /** When the drawing outgrows the screen, move the view to where the next stroke goes. */
-async function bringIntoView(api: ExcalidrawImperativeAPI, elements: readonly ExcalidrawElement[]) {
+async function bringIntoView(api: ExcalidrawImperativeAPI, elements: readonly ExcalidrawElement[], still = false) {
   const { scrollX, scrollY, zoom, width, height } = api.getAppState();
   const view = { left: -scrollX, top: -scrollY, right: -scrollX + width / zoom.value, bottom: -scrollY + height / zoom.value };
   const inside = elements.every(
     (e) => e.x >= view.left && e.y >= view.top && e.x + e.width <= view.right && e.y + e.height <= view.bottom,
   );
-  if (!inside) await moveView(api, elements);
+  if (!inside) await moveView(api, elements, still);
 }
 
-async function moveView(api: ExcalidrawImperativeAPI, elements: readonly ExcalidrawElement[]) {
-  api.scrollToContent([...elements], { animate: true, duration: MOVE_MS });
-  await new Promise((done) => setTimeout(done, MOVE_MS + 50));
+/** Bring elements into view, gliding there unless the board is frozen (`still`). */
+async function moveView(api: ExcalidrawImperativeAPI, elements: readonly ExcalidrawElement[], still = false) {
+  api.scrollToContent([...elements], { animate: !still, duration: MOVE_MS });
+  if (!still) await new Promise((done) => setTimeout(done, MOVE_MS + 50));
 }
 
 /** The recap: move the view so that the whole board fits on screen, with a margin. */
-async function fitBoard(api: ExcalidrawImperativeAPI) {
+async function fitBoard(api: ExcalidrawImperativeAPI, still = false) {
   api.scrollToContent([...api.getSceneElements()], {
     fitToViewport: true,
     viewportZoomFactor: 0.9,
-    animate: true,
+    animate: !still,
     duration: MOVE_MS,
   });
-  await new Promise((done) => setTimeout(done, MOVE_MS + 50));
+  if (!still) await new Promise((done) => setTimeout(done, MOVE_MS + 50));
 }

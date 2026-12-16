@@ -6,9 +6,19 @@ started on the server's monotonic clock, and ``type``. Event types so far:
 - ``session_refused``: ``lesson``, ``problems``. The lesson was broken; nothing follows.
 - ``session_started``: ``lesson``, ``model``.
 - ``tutor_sentence``: ``text`` and ``started_at`` (when its first words arrived).
-  Written once the sentence is complete, so ``t`` is when it ended.
+  Written once the sentence is complete, so ``t`` is when it ended. These are the
+  words that left the session for the speaker: speech silenced by a pause is not
+  recorded. A sentence cut by an interruption is written, cut, when it is cut.
 - ``tutor_started_speaking`` / ``tutor_stopped_speaking``: tutor audio started or
-  stopped playing out of the output transport.
+  stopped playing out of the output transport. **Voice stopped** is the first
+  ``tutor_stopped_speaking`` after the learner starts speaking; **answer started**
+  is the first ``tutor_started_speaking`` after the learner stops.
+- ``learner_started_speaking``: ``onset``. **Learner started speaking** is
+  ``onset``: when the server's voice detection heard speech begin (``t``, when it
+  was sure, minus the speech it needed to be sure). Live, that is Silero on the
+  voice device's microphone audio; it only marks the time and never interrupts.
+- ``learner_stopped_speaking``: ``end``, when the learner's speech ended, worked
+  out the same way.
 - ``tool_call``: ``name``, ``arguments``.
 - ``board_op``: ``op``, the board operation sent to the devices (see
   :mod:`tizzai.board` for the operations).
@@ -25,7 +35,13 @@ started on the server's monotonic clock, and ``type``. Event types so far:
   way, drawing the segment's another-way shapes.
 - ``recap_started``. Followed by the ``fit-board`` board operation.
 - ``learner_said``: ``text``.
-- ``interruption``.
+- ``interruption``: ``cause``. The tutor's reply was cut off: by the learner
+  speaking (``learner``, the speech-to-speech service's own voice detection) or by
+  the pause button (``pause``).
+- ``question_context``: ``segment``, ``signal_on``, ``last_drawn``,
+  ``latest_annotation``: what the session told the tutor the learner's question
+  is about, at an interruption.
+- ``paused`` / ``resumed``: ``by`` (voice or button).
 - ``annotation``: ``device``, ``id``, ``kind``, ``description`` (the sentence the
   tutor is given), ``encircles``, ``touches``, ``points_at``, ``near`` (shape
   ids) and ``text``: the learner drew or changed a mark. Its ``board_op``
@@ -59,6 +75,8 @@ from pipecat.frames.frames import (
     TranscriptionFrame,
     TTSStoppedFrame,
     TTSTextFrame,
+    VADUserStartedSpeakingFrame,
+    VADUserStoppedSpeakingFrame,
 )
 from pipecat.observers.base_observer import BaseObserver, FramePushed
 from pipecat.processors.frame_processor import FrameDirection
@@ -114,21 +132,31 @@ class TraceObserver(BaseObserver):
         self._sentence_started: float | None = None
 
     async def on_push_frame(self, data: FramePushed) -> None:
-        if not data.first_push:
-            return
         frame = data.frame
         if isinstance(frame, TTSTextFrame):
-            self._add_words(frame.text, joined=frame.includes_inter_frame_spaces)
+            # The words the learner hears: those the session lets out to the speaker.
+            if getattr(data.source, "lets_speech_out", False):
+                self._add_words(frame.text, joined=frame.includes_inter_frame_spaces)
+            return
+        if not data.first_push:
+            return
         elif isinstance(frame, (TTSStoppedFrame, LLMFullResponseEndFrame)):
             self._end_sentence()
-        elif isinstance(frame, InterruptionFrame):
-            self._end_sentence()
-            self._trace.record("interruption")
         elif isinstance(frame, TranscriptionFrame):
             self._trace.record("learner_said", text=frame.text)
         elif data.direction == FrameDirection.UPSTREAM:
-            # The output transport pushes its speaking frames both ways; keep one.
+            # Interruptions and speaking frames are pushed both ways; keep one.
             return
+        elif isinstance(frame, InterruptionFrame):
+            self._end_sentence()
+            cause = "pause" if type(frame).__name__ == "PauseInterruptionFrame" else "learner"
+            self._trace.record("interruption", cause=cause)
+        elif isinstance(frame, VADUserStartedSpeakingFrame):
+            now = self._trace.now()
+            self._trace.record("learner_started_speaking", onset=round(now - frame.start_secs, 6))
+        elif isinstance(frame, VADUserStoppedSpeakingFrame):
+            now = self._trace.now()
+            self._trace.record("learner_stopped_speaking", end=round(now - frame.stop_secs, 6))
         elif isinstance(frame, BotStartedSpeakingFrame):
             self._trace.record("tutor_started_speaking")
         elif isinstance(frame, BotStoppedSpeakingFrame):

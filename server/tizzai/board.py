@@ -23,10 +23,13 @@ The other operations, with the fields they carry besides ``type`` and ``seq``:
   be told apart from the tutor's shapes. A mark added again under the same id
   replaces the earlier one (the learner moved or changed it).
 - ``annotation-removed``: ``id``, a learner's mark taken off the board.
+- ``freeze``: ``reason`` (interruption or pause). The board stops animating: a
+  stroke being drawn ends at once, and nothing moves until ``unfreeze``.
+- ``unfreeze``: the board animates again.
 
 Operations that name a shape need it on the board already; the server refuses
 the others (:class:`BoardError`), and so it refuses a mark it cannot read or
-whose id is the tutor's. Later tickets add freeze.
+whose id is the tutor's.
 
 A device that connects or reconnects first gets a snapshot, then the live
 operations (see :mod:`tizzai.host`)::
@@ -55,6 +58,7 @@ BOARD_SNAPSHOT = "board-snapshot"
 
 
 SIGNAL_MARKS = ("circle", "underline", "pointer")
+FREEZE_REASONS = ("interruption", "pause")
 
 LEARNER = "learner"
 # The learner's ink: blue, apart from the tutor's dark ink, orange signal and red cross.
@@ -161,6 +165,27 @@ class Board:
 
     def _tutor_ids(self) -> set[str]:
         return set(self.shapes) | self.arrows
+
+    @property
+    def frozen(self) -> str | None:
+        """Why the board is frozen (interruption or pause), or None if it is not."""
+        for op in reversed(self.ops):
+            if op["op"] == "freeze":
+                return op["reason"]
+            if op["op"] == "unfreeze":
+                return None
+        return None
+
+    def freeze(self, reason: str) -> dict:
+        """Stop the board animating on every device, until :meth:`unfreeze`."""
+        if reason not in FREEZE_REASONS:
+            raise BoardError(f"no freeze reason {reason!r}")
+        return self._append({"op": "freeze", "reason": reason})
+
+    def unfreeze(self) -> dict:
+        if self.frozen is None:
+            raise BoardError("the board is not frozen")
+        return self._append({"op": "unfreeze"})
 
     def _require_shape(self, shape_id: str) -> None:
         if shape_id not in self.shapes:

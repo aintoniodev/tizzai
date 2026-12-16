@@ -8,11 +8,13 @@ that names the shape, when the steps are spelled out this way.
 The tools are non-blocking: the tutor keeps talking while the server acts on them.
 """
 
+from dataclasses import dataclass
+
 from pipecat.adapters.llm.schemas.function_schema import FunctionSchema
 from pipecat.adapters.llm.schemas.tools_schema import ToolsSchema
 
 from tizzai.board import SIGNAL_MARKS
-from tizzai.lesson import Lesson, Segment
+from tizzai.lesson import Lesson, Segment, Shape
 
 DRAW_SHAPE = "draw_shape"
 GO_TO_SEGMENT = "go_to_segment"
@@ -27,6 +29,9 @@ START_RECAP = "start_recap"
 
 # How a note about the learner's marks on the board starts, when the session tells the tutor.
 BOARD_NOTE = "On the board:"
+
+PAUSE_LESSON = "pause_lesson"
+RESUME_LESSON = "resume_lesson"
 
 # Every tool that changes the board.
 BOARD_TOOLS = (DRAW_SHAPE, SIGNAL_SHAPE, CLEAR_SIGNAL, CROSS_OUT, CONNECT_SHAPES, MOVE_VIEW)
@@ -83,6 +88,14 @@ Rules:
 - If the learner asks to skip a segment, or to go back to an earlier one, call
   {GO_TO_SEGMENT} with the segment to go to and learner_asked true, then give that
   segment from its first step on, as written.
+- The learner can interrupt you at any moment by speaking. Stop, and answer their
+  question briefly, drawing over the part of the board it is about: signal that
+  shape, or connect or draw next to it. Then go on with the segment from the
+  sentence you were saying; do not start it over. If they ask to skip the segment
+  or go back to an earlier one, do that instead, as above.
+- If the learner asks to pause, call {PAUSE_LESSON}, say a short okay, and say
+  nothing more until they ask to go on. Then call {RESUME_LESSON} and go on from
+  the sentence you were saying.
 - Ask each check question once, as written, then wait for the learner.
 - You judge each answer to a check question, and only that. If it hits the idea, say
   so in a few words and go on. If it misses the idea, call {ANSWER_MISSED} and do
@@ -243,6 +256,24 @@ def tools(lesson: Lesson) -> ToolsSchema:
         properties={"shape_id": _shape_id(shape_ids, "The id of a shape on the board.")},
         required=["shape_id"],
     )
+    pause = FunctionSchema(
+        name=PAUSE_LESSON,
+        description=(
+            "Pause the lesson because the learner asked to: the board freezes and you "
+            "stay silent until they ask to go on. It returns at once."
+        ),
+        properties={},
+        required=[],
+    )
+    resume = FunctionSchema(
+        name=RESUME_LESSON,
+        description=(
+            "Resume the paused lesson because the learner asked to go on. It returns at "
+            "once; go on from the sentence you were saying."
+        ),
+        properties={},
+        required=[],
+    )
     return ToolsSchema(
         standard_tools=[
             draw,
@@ -255,6 +286,8 @@ def tools(lesson: Lesson) -> ToolsSchema:
             ask,
             missed,
             recap,
+            pause,
+            resume,
         ]
     )
 
@@ -325,3 +358,70 @@ class _Steps:
 
     def __str__(self) -> str:
         return "\n".join(self._lines)
+
+
+@dataclass(frozen=True)
+class QuestionContext:
+    """What the learner's question is about, as the session stands when they interrupt.
+
+    It reaches the tutor with the question, so the answer can draw over that part
+    of the board. Add a field here, to :meth:`trace_fields` and to
+    :func:`question_note` to give the tutor more.
+    """
+
+    segment: Segment | None
+    signal_on: Shape | None  # the shape under the signal
+    last_drawn: Shape | None  # the shape drawn last, for when nothing is signalled
+    latest_annotation: str | None = None  # the learner's latest mark, as the tutor was told it
+
+    def trace_fields(self) -> dict:
+        return {
+            "segment": self.segment.id if self.segment else None,
+            "signal_on": self.signal_on.id if self.signal_on else None,
+            "last_drawn": self.last_drawn.id if self.last_drawn else None,
+            "latest_annotation": self.latest_annotation,
+        }
+
+
+def question_note(context: QuestionContext) -> str:
+    """What the session tells the tutor when the learner interrupts it."""
+    lines = ["The learner has just interrupted you to ask something."]
+    if context.segment:
+        lines.append(
+            f'You are in segment "{context.segment.id}". Its one idea: {context.segment.idea}'
+        )
+    if context.signal_on:
+        shape = context.signal_on
+        lines.append(
+            f'The signal is on shape "{shape.id}", labelled "{shape.label}": the question is '
+            "most likely about it. Answer by drawing over it."
+        )
+    elif context.last_drawn:
+        shape = context.last_drawn
+        lines.append(
+            f'Nothing is signalled. The shape you drew last is "{shape.id}", labelled '
+            f'"{shape.label}".'
+        )
+    if context.latest_annotation:
+        lines.append(
+            f"The learner's latest mark on the board: {context.latest_annotation} "
+            "The question may be about it."
+        )
+    lines.append("Answer briefly, keeping to the lesson's claims.")
+    if context.segment:
+        lines.append(
+            f'Then go on with segment "{context.segment.id}" from the sentence you were '
+            "saying. Do not start it over. Move to another segment only if the learner "
+            f"asks to skip or go back: then call {GO_TO_SEGMENT} with learner_asked true."
+        )
+    return "\n".join(lines)
+
+
+PAUSED_NOTE = (
+    "The learner pressed the pause button. Say nothing until the lesson resumes. "
+    f"If they ask to go on, call {RESUME_LESSON}."
+)
+RESUMED_NOTE = (
+    "The learner pressed the resume button. Go on with the lesson from the sentence "
+    "you were saying when it paused."
+)

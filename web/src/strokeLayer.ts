@@ -19,6 +19,8 @@ const SIGNAL_MS = 350;
 export class StrokeLayer {
   private readonly running = new Set<Animation>();
   private signalGroup: SVGGElement | null = null;
+  /** While frozen nothing is animated: strokes and signals appear whole, at once. */
+  frozen = false;
 
   constructor(
     private readonly api: ExcalidrawImperativeAPI,
@@ -78,6 +80,16 @@ export class StrokeLayer {
     for (const animation of [...this.running]) animation.finish();
   }
 
+  /** Stop animating: what is being drawn ends at once, and so does whatever comes next. */
+  freeze() {
+    this.frozen = true;
+    this.finish();
+  }
+
+  unfreeze() {
+    this.frozen = false;
+  }
+
   private async render(elements: readonly ExcalidrawElement[]): Promise<SVGGElement> {
     const exported = await exportToSvg({
       elements,
@@ -131,6 +143,7 @@ export class StrokeLayer {
       );
     }
     for (const a of animations) this.running.add(a);
+    if (this.frozen) this.finish();
     try {
       await Promise.all(animations.map((a) => a.finished));
     } finally {

@@ -88,6 +88,22 @@ export interface AnnotationRemoved {
   id: string;
 }
 
+export type FreezeReason = "interruption" | "pause";
+
+/** The board stops animating: the learner interrupted the tutor, or paused the lesson. */
+export interface Freeze {
+  type: "board-op";
+  seq: number;
+  op: "freeze";
+  reason: FreezeReason;
+}
+
+export interface Unfreeze {
+  type: "board-op";
+  seq: number;
+  op: "unfreeze";
+}
+
 export type BoardOp =
   | AddShape
   | Signal
@@ -97,7 +113,9 @@ export type BoardOp =
   | MoveView
   | FitBoard
   | AnnotationAdded
-  | AnnotationRemoved;
+  | AnnotationRemoved
+  | Freeze
+  | Unfreeze;
 
 /** The board so far: its operations in order. Applying them rebuilds the board. */
 export interface BoardSnapshot {
@@ -207,6 +225,16 @@ export function lastSignal(ops: readonly BoardOp[]): Signal | null {
     const op = ops[i];
     if (op.op === "signal") return op;
     if (op.op === "clear-signal") return null;
+  }
+  return null;
+}
+
+/** Why the board is frozen after these operations, or null if it is not. */
+export function frozenBy(ops: readonly BoardOp[]): FreezeReason | null {
+  for (let i = ops.length - 1; i >= 0; i--) {
+    const op = ops[i];
+    if (op.op === "freeze") return op.reason;
+    if (op.op === "unfreeze") return null;
   }
   return null;
 }

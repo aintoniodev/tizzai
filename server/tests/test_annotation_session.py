@@ -67,7 +67,7 @@ async def test_a_circle_around_a_shape_is_traced_with_a_description_naming_it(tm
 async def test_the_tutor_receives_the_description_and_can_answer_it(tmp_path):
     _, trace, tutor = await run(tmp_path, circle_around_juez())
 
-    assert tutor.heard == ['On the board: The learner circled "Juez" (juez).']
+    assert tutor.notes == ['On the board: The learner circled "Juez" (juez).']
     assert "Has rodeado el juez." in [e["text"] for e in trace if e["type"] == "tutor_sentence"]
 
 
@@ -93,4 +93,4 @@ async def test_a_mark_drawn_before_the_shape_it_circles_names_nothing(tmp_path):
 
     [annotation] = [e for e in trace if e["type"] == "annotation"]
     assert annotation["encircles"] == []
-    assert "Juez" not in tutor.heard[0]
+    assert "Juez" not in tutor.notes[0]

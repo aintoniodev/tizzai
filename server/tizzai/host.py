@@ -23,10 +23,13 @@ snapshots (:mod:`tizzai.board`)::
 
     {"type": "voice-device", "device": "<id>" | null}
 
-Messages from a device: the learner's marks (annotations). Each becomes a board
-operation, so every device gets it, a late one in its snapshot, and the tutor is
-told what it marks (:meth:`tizzai.session.Session.annotate`)::
+Messages from a device: the pause and resume buttons, and the learner's marks
+(annotations). Each mark becomes a board operation, so every device gets it, a
+late one in its snapshot, and the tutor is told what it marks
+(:meth:`tizzai.session.Session.annotate`)::
 
+    {"type": "pause"}
+    {"type": "resume"}
     {"type": "annotate", "element": <Excalidraw element>}   # a new or changed mark
     {"type": "erase", "id": "<mark id>"}
 
@@ -41,6 +44,7 @@ from collections.abc import Awaitable, Callable
 from fastapi import APIRouter, Body, FastAPI, WebSocket, WebSocketDisconnect
 from fastapi.responses import JSONResponse
 from loguru import logger
+from pipecat.audio.vad.silero import SileroVADAnalyzer
 from pipecat.pipeline.worker import PipelineParams, PipelineWorker, ProcessorUnusablePolicy
 from pipecat.runner.types import RunnerArguments
 from pipecat.runner.utils import create_transport
@@ -50,7 +54,7 @@ from pipecat.workers.runner import WorkerRunner
 
 from tizzai.board import BOARD_SNAPSHOT, BoardError
 from tizzai.lesson import LessonError
-from tizzai.session import Session, SessionRefused
+from tizzai.session import BUTTONS, Session, SessionRefused
 
 VOICE_DEVICE = "voice-device"
 EMPTY_BOARD = {"type": BOARD_SNAPSHOT, "seq": 0, "ops": []}
@@ -136,7 +140,10 @@ class SessionHost:
             self._set_voice_device(None)
 
     async def receive(self, device: str, message: object) -> None:
-        """A message from a device's board link: a learner's mark added, changed or erased."""
+        """A message from a device's board link: a button pressed, or a learner's mark."""
+        if isinstance(message, dict) and message.get("type") in BUTTONS:
+            await self.session.press(message["type"])
+            return
         session = self._session
         if session is None or not isinstance(message, dict):
             return
@@ -207,18 +214,20 @@ def add_board_routes(app: FastAPI, host: SessionHost) -> None:
         sending = asyncio.create_task(send())
         try:
             while True:
-                text = await websocket.receive_text()
-                try:
-                    message = json.loads(text)
-                except json.JSONDecodeError:
-                    logger.warning(f"Dropped a message from {device} that is not JSON")
-                    continue
-                await host.receive(device, message)
+                await host.receive(device, _parse(await websocket.receive_text()))
         except WebSocketDisconnect:
             pass
         finally:
             host.disconnect(link)
             sending.cancel()
+
+
+def _parse(text: str) -> dict:
+    try:
+        message = json.loads(text)
+    except ValueError:
+        return {}
+    return message if isinstance(message, dict) else {}
 
 
 def voice_bot(
@@ -243,6 +252,8 @@ def voice_bot(
             speech_to_speech(session),
             transport_in=transport.input(),
             transport_out=transport.output(),
+            # Marks when the learner starts and stops speaking, for the trace only.
+            vad=SileroVADAnalyzer(),
         )
         worker = PipelineWorker(
             pipeline,
