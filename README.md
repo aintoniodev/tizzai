@@ -2,7 +2,7 @@
 
 A voice tutor that explains a topic by drawing on a hand-drawn whiteboard while it talks, and stops the moment you speak. Spanish first.
 
-**Status:** pre-alpha. A walking skeleton runs: the tutor gives one segment out loud and draws its two shapes on a board shared by every open device. The spec and its tickets live in this repo's issues.
+**Status:** pre-alpha. A walking skeleton runs: the tutor gives one segment out loud and draws its two shapes on a board shared by every paired device. The first slice of the live session protocol is in place: paired devices with scoped capabilities, an authenticated live channel, a causal journal, a shared presentation clock, atomic cuts and a fenced voice lease ([ADR-0006](docs/adr/0006-live-session-protocol.md), [docs/protocol.md](docs/protocol.md)). Still follow-up work: a persistent audio pipeline across voice handoff, beat-level audio and drawing sync, LAN discovery and multipath, PAKE pairing and a native shell. The spec and its tickets live in this repo's issues.
 
 ## What it will do
 
@@ -17,6 +17,7 @@ A voice tutor that explains a topic by drawing on a hand-drawn whiteboard while 
 - **Voice:** Gemini Live (speech-to-speech) through [Pipecat](https://github.com/pipecat-ai/pipecat). See [ADR-0001](docs/adr/0001-voice-runs-speech-to-speech-on-gemini-live.md).
 - **Board:** [Excalidraw](https://github.com/excalidraw/excalidraw) with a stroke layer of our own. See [ADR-0002](docs/adr/0002-the-board-is-excalidraw-with-our-own-stroke-layer.md).
 - **Lessons:** prepared ahead by a strong model and given live by the voice model. See [ADR-0003](docs/adr/0003-lessons-are-prepared-ahead-and-given-live.md).
+- **Live session protocol:** paired devices hold scoped capabilities and connect over an authenticated channel. A causal journal, a shared presentation clock, atomic cuts and a fenced voice lease keep every device in step. See [ADR-0006](docs/adr/0006-live-session-protocol.md) and [docs/protocol.md](docs/protocol.md).
 
 The words this project uses are defined in [GLOSSARY.md](GLOSSARY.md).
 
@@ -45,13 +46,34 @@ You need [uv](https://docs.astral.sh/uv/), Node 22 or later, and a free Gemini A
    npm run dev
    ```
 
-4. Open http://localhost:5173 on the laptop, pick a lesson, press **Empezar la lección** and allow the microphone. The tutor opens with the lesson's narrative thread, then gives each segment out loud, drawing each shape just before it names it and closing with a check question.
+4. Pair the laptop before the board will connect. In a third terminal, with the server running, create a one-time pairing link:
 
-Every device that opens the board sees the same board. The device that pressed **Empezar la lección** starts the chosen lesson and is the voice device: it carries the microphone and the speaker. Any other device can take the voice with **Usar este dispositivo para la voz**; the first one lets go of its microphone and the tutor goes on from the new one. A device that drops and reconnects gets the whole board back. Every device's picker shows the lesson being given; choosing another one asks **¿Terminar la lección en curso?** on that device, and **Terminar y empezar** ends the session on every device and starts the new lesson.
+   ```sh
+   uv run tizzai-pair
+   ```
+
+   It prints a pairing URL and a short code. `--capabilities` limits the device to a subset of `view`, `annotate`, `control` and `voice` (all four by default). When pairing over Tailscale, add the board's HTTPS address with `--url-base https://<machine>.<tailnet>.ts.net`. Open the printed URL on the laptop or iPad, or paste its token or code into the Spanish pairing screen. Once pairing succeeds, the board connects on its own.
+
+   Pairing tokens are one-time and expire after 5 minutes. With the server running in open-pairing dev mode (`TIZZAI_PAIRING_OPEN=1`), `POST /api/pair/code` creates one without the owner token. Pairing state (the owner key, paired devices and the owner token in `owner_token`) lives in `TIZZAI_STATE_DIR` (default `~/.tizzai`), never in the repository; never commit `.env` or the owner token.
+
+5. Open http://localhost:5173 on the laptop, pick a lesson, press **Empezar la lección** and allow the microphone. The tutor opens with the lesson's narrative thread, then gives each segment out loud, drawing each shape just before it names it and closing with a check question.
+
+Each paired device holds a capability set: `view` sees the board, `annotate` draws and erases on it, `control` starts, pauses and resumes a lesson, and `voice` takes the microphone and speaker. Unpaired and revoked devices cannot view the board, control the lesson or take the voice. Every device sees the same board. The device that pressed **Empezar la lección** starts the chosen lesson and is the voice device: it carries the microphone and the speaker. Any other device can take the voice with **Usar este dispositivo para la voz**; the first one lets go of its microphone and the tutor goes on from the new one. A device that drops and reconnects gets the whole board back. Every device's picker shows the lesson being given; choosing another one asks **¿Terminar la lección en curso?** on that device, and **Terminar y empezar** ends the session on every device and starts the new lesson.
+
+To revoke a paired device, send its id to `POST /api/devices/revoke` with the owner token in the `X-Tizzai-Owner` header. The token is in the `owner_token` file under `TIZZAI_STATE_DIR` (default `~/.tizzai/owner_token`) or in `TIZZAI_OWNER_TOKEN`:
+
+```sh
+curl -X POST http://localhost:7860/api/devices/revoke \
+  -H "Content-Type: application/json" \
+  -H "X-Tizzai-Owner: $(cat ~/.tizzai/owner_token)" \
+  -d '{"device_id": "dev_..."}'
+```
+
+A revoked device's token and socket stop working; pair it again with a new link to bring it back.
 
 ### On the iPad and other devices: HTTPS over Tailscale
 
-Browsers allow the microphone only in a secure context: `localhost`, or HTTPS. Other devices reach the laptop over [Tailscale](https://tailscale.com), which gives the board an HTTPS address on your private network (your tailnet). Nothing is exposed to the internet.
+Browsers allow the microphone only in a secure context: `localhost`, or HTTPS. Other devices reach the laptop over [Tailscale](https://tailscale.com), which gives the board an HTTPS address on your private network (your tailnet). Nothing is exposed to the internet. Tailscale is only the transport adapter: identity, capabilities and the live protocol stay the same, and the HTTPS requirement for the microphone is unchanged.
 
 1. Install Tailscale on the laptop and on the iPad, and sign in to the same tailnet on both.
 2. In the Tailscale admin console, on the **DNS** page, turn on **MagicDNS** and **HTTPS Certificates**.
@@ -63,17 +85,33 @@ Browsers allow the microphone only in a secure context: `localhost`, or HTTPS. O
    tailscale serve status   # shows the address, https://<machine>.<tailnet>.ts.net
    ```
 
-   Vite passes `/api` (the board connection and the voice offer) on to the session server, so this one address is all a device needs. The first request may take a few seconds while Tailscale gets the certificate.
-5. Open that address on the iPad in Safari, and on the laptop if you like.
-6. To stop publishing: `tailscale serve --https=443 off` (or `tailscale serve reset`).
+   Vite passes `/api` (the live connection, pairing and the voice offer) on to the session server, so this one address is all a device needs. The first request may take a few seconds while Tailscale gets the certificate.
+5. Pair the laptop and the iPad with the board's tailnet address, so each pairing link opens the HTTPS board:
+
+   ```sh
+   uv run tizzai-pair --url-base https://<machine>.<tailnet>.ts.net
+   ```
+
+   Each link is single-use: run it once per device and open the printed URL on that device.
+6. Open that address on the iPad in Safari, and on the laptop if you like, then start a lesson.
+7. To stop publishing: `tailscale serve --https=443 off` (or `tailscale serve reset`).
 
 The voice itself (WebRTC audio) does not go through `tailscale serve`: it travels straight between the device and the laptop over the tailnet, by UDP. If the iPad shows the board but never hears the tutor, check that the laptop's firewall lets UDP in on the Tailscale interface.
+
+#### Manual check: pairing and revocation
+
+The browser tests cover pairing, the shared clock, the atomic cut and the voice lease against the fake server. Pairing real devices over Tailscale and checking revocation across them needs a person:
+
+1. With the board published as above, run `uv run tizzai-pair --url-base https://<machine>.<tailnet>.ts.net`, open the printed URL on the laptop and confirm the board connects.
+2. Run it again for the iPad, open the new URL there and confirm both devices connect and show the same board.
+3. Reopen either pairing URL in a new tab or private window: the spent link cannot pair another device. Try a fresh link left unused for 5 minutes and confirm it has expired.
+4. Revoke one device with the curl command under [Run it](#run-it). The revoked device stops receiving the board and cannot start a lesson or take the voice; the other device keeps working.
 
 #### Manual check: the iPad as the voice device
 
 The tests cover the board on two devices and the switch of voice device, in headless Chromium. Safari's microphone on a real iPad needs a person:
 
-1. With the board published as above, open its `https://…ts.net` address on the laptop and on the iPad.
+1. With the board published and the laptop and iPad paired as above, open its `https://…ts.net` address on the laptop and on the iPad.
 2. On the iPad, pick a lesson, press **Empezar la lección** and allow the microphone. The iPad shows **Tienes la voz**; the laptop shows **La voz está en otro dispositivo**.
 3. The tutor speaks from the iPad and draws on both boards. Interrupt it by speaking to the iPad: it goes quiet and answers.
 4. On the laptop, press **Usar este dispositivo para la voz**. The laptop now shows **Tienes la voz**, the iPad's microphone indicator goes off, and the tutor goes on from the laptop without starting over.
@@ -84,7 +122,7 @@ The tests cover the board on two devices and the switch of voice device, in head
 
 The tests draw with a synthetic pen in Chromium. A real Apple Pencil in Safari needs a person:
 
-1. With the board published as above, open it on the laptop and on the iPad, and start a lesson from either device.
+1. With the board published and both devices paired as above, open it on the laptop and on the iPad, and start a lesson from either device.
 2. Once the tutor has drawn a shape and asked its check question, take the pencil on the iPad and draw a loop around that shape.
 3. The loop shows on the laptop too, in blue, while the tutor's shapes stay in dark ink.
 4. Within a few seconds the tutor says, in one short sentence, which shape you circled (for example "Has marcado el juez en la pizarra"), then goes on.
@@ -179,6 +217,8 @@ cd web && npx playwright test   # the board on a laptop and an iPad-sized device
 ```
 
 The board tests start their own session server (port 7869) and Vite (port 5199). Set `TIZZAI_FAKE_SERVER_PORT` and `TIZZAI_WEB_PORT` to run several checkouts side by side.
+
+The browser tests cover the live session protocol: pairing is required before the board connects and a pairing token is one-time, strokes start at the shared presentation clock, a pause or interruption arrives as one atomic cut, and the voice lease moves between devices. Real Safari on an iPad and real microphones still need the manual checks above.
 
 `tizzai.annotation` decides what a learner's mark is about: which tutor shapes it encircles (a loop whose ends meet around the shape's centre and at least three quarters of its area), touches (any point within 10 px of the outline) or points at (an arrow's tip), and what it is near when it touches nothing. That description goes into the trace and to the tutor.
 
