@@ -544,3 +544,147 @@ async def test_a_question_outside_the_lesson_gets_a_short_answer_then_the_lesson
     assert "paris" in _plain(" ".join(answer))
     assert "nolose" not in _plain(" ".join(answer))
     assert first.resumed_segment == first.segment
+
+
+async def test_a_real_session_over_the_websocket_voice_hears_a_question_and_draws(tmp_path):
+    """The voice over /api/voice (ADR-0007), from a client on a real socket.
+
+    The server runs the live routes on uvicorn with the real voice bot. A paired
+    client opens the WebSocket voice, speaks Pipecat's protobuf frames as the
+    board does, sends silence as its microphone, then the learner's question once
+    the tutor has started. It must hear the tutor, get a draw operation, and the
+    question must reach the tutor: it cuts the tutor off, Gemini transcribes it,
+    and the tutor answers.
+    """
+    import json
+    import socket
+
+    import httpx
+    import uvicorn
+    import websockets
+    from fastapi import FastAPI
+    from pipecat.frames.frames import (
+        InputAudioRawFrame,
+        InputTransportMessageFrame,
+        OutputAudioRawFrame,
+        OutputTransportMessageUrgentFrame,
+    )
+    from pipecat.serializers.protobuf import ProtobufFrameSerializer
+    from test_live_gateway import new_device_key
+    from tizzai.host import SessionHost, voice_bot
+    from tizzai.live.gateway import add_live_routes
+    from tizzai.live.identity import IdentityStore
+
+    config = load_config()
+    question = await spoken(config, "Perdona, ¿me lo puedes repetir más despacio?")
+    catalog = LessonCatalog(config.public_lessons, config.private_lessons)
+    host = SessionHost(
+        lambda lesson: Session(
+            catalog.path(lesson or config.default_lesson),
+            trace_dir=config.trace_dir,
+            model=config.model,
+        )
+    )
+    app = FastAPI()
+    add_live_routes(
+        app,
+        host,
+        IdentityStore(tmp_path / "state"),
+        open_pairing=True,
+        voice=voice_bot(host, lambda session: gemini_live(config, session)),
+    )
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning"))
+    serving = asyncio.create_task(server.serve())
+    while not server.started:
+        await asyncio.sleep(0.05)
+
+    base = f"http://127.0.0.1:{port}"
+    async with httpx.AsyncClient(base_url=base) as http:
+        pairing = (await http.post("/api/pair/code", json={})).json()
+        _, jwk = new_device_key()
+        claim = await http.post(
+            "/api/pair/claim",
+            json={"token": pairing["token"], "name": "Python", "public_key_jwk": jwk},
+        )
+        assert claim.status_code == 200, claim.text
+        cookie = f"tizzai_device={http.cookies['tizzai_device']}"
+
+    serializer = ProtobufFrameSerializer()
+    chunk = 320 * 2  # 20 ms at 16 kHz
+    speech: list[bytes] = []
+    heard = {"before": 0, "answer": 0}
+    ops: list[dict] = []
+    asked = asyncio.Event()
+
+    async def microphone(ws) -> None:
+        while True:
+            audio = speech.pop(0) if speech else bytes(chunk)
+            frame = OutputAudioRawFrame(audio, sample_rate=16000, num_channels=1)
+            await ws.send(await serializer.serialize(frame))
+            await asyncio.sleep(0.02)
+
+    async def speaker(ws) -> None:
+        async for data in ws:
+            frame = await serializer.deserialize(data)
+            if isinstance(frame, InputAudioRawFrame):
+                assert frame.sample_rate == 24000
+                cut = any(op["op"] == "freeze" for op in ops)
+                heard["answer" if cut else "before"] += len(frame.audio)
+            elif isinstance(frame, InputTransportMessageFrame):
+                data = frame.message.get("data") or {}
+                if frame.message.get("type") == "server-message" and data.get("type") == "board-op":
+                    ops.append(data)
+
+    ready = {
+        "label": "rtvi-ai",
+        "type": "client-ready",
+        "id": "ready-1",
+        "data": {"version": "1.2.0", "about": {"library": "test_live"}},
+    }
+    try:
+        async with websockets.connect(
+            f"ws://127.0.0.1:{port}/api/voice", additional_headers={"Cookie": cookie}
+        ) as ws:
+            await ws.send(
+                await serializer.serialize(OutputTransportMessageUrgentFrame(message=ready))
+            )
+            tasks = [asyncio.create_task(microphone(ws)), asyncio.create_task(speaker(ws))]
+            try:
+                for _ in range(180):  # up to 90 s
+                    await asyncio.sleep(0.5)
+                    if not asked.is_set() and heard["before"] and ops:
+                        speech.extend(
+                            question[i : i + chunk] for i in range(0, len(question), chunk)
+                        )
+                        asked.set()
+                    session = host.current_session
+                    understood = session is not None and any(
+                        e["type"] == "learner_said" for e in read_trace(session.trace_path)
+                    )
+                    if understood and heard["answer"] > 24000 * 2 * 3:  # 3 s of the answer
+                        break
+            finally:
+                for task in tasks:
+                    task.cancel()
+    finally:
+        session = host.current_session
+        await host.end_session()
+        server.should_exit = True
+        await serving
+
+    trace = read_trace(session.trace_path)
+    print(f"\ntrace: {session.trace_path}")
+    for event in trace:
+        if event["type"] in ("tutor_sentence", "learner_said", "voice_lease"):
+            print(json.dumps(event, ensure_ascii=False))
+    print(f"heard: {heard}, ops: {[op['op'] for op in ops]}")
+    assert heard["before"] > 0, "no tutor audio over the WebSocket"
+    assert any(op["op"] == "add-shape" for op in ops), "no draw operation over the WebSocket"
+    assert asked.is_set(), "the tutor never started"
+    assert any(op["op"] == "freeze" for op in ops), "the learner's question never cut in"
+    assert heard["answer"] > 0, "the tutor did not answer the learner's question"
+    # The question came through at 16 kHz intact: Gemini transcribed it.
+    assert any(e["type"] == "learner_said" for e in trace), "Gemini never transcribed it"
