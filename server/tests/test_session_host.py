@@ -140,7 +140,10 @@ def test_any_device_can_pause_and_resume_the_lesson_with_its_button(tmp_path):
     client, host = server(tmp_path)
     client.post("/api/session", json={"lesson": "juez-en-dos-trazos"})
 
+    # One event loop for both devices, as on the real server: a device's message
+    # wakes the other device's sender.
     with (
+        client,
         client.websocket_connect("/api/board?device=laptop") as laptop,
         client.websocket_connect("/api/board?device=ipad") as ipad,
     ):

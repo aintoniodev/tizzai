@@ -77,13 +77,14 @@ class Interruption:
       ``learner_started_speaking`` event that led to the interruption.
     - ``voice_stopped``: when the tutor's voice stopped, the first
       ``tutor_stopped_speaking`` after that.
-    - ``learner_stopped``: when the learner stopped speaking, the ``end`` of the
-      next ``learner_stopped_speaking``.
     - ``answer_started``: when the answer started, the first
-      ``tutor_started_speaking`` after the learner stopped.
+      ``tutor_started_speaking`` after the learner started.
+    - ``learner_stopped``: when the learner stopped speaking, the ``end`` of the
+      last ``learner_stopped_speaking`` before the answer (a question can hold
+      pauses).
     - ``segment``: the segment the interruption cut; ``resumed_segment``: the
-      segment at the end of the tutor's answering turn (its next
-      ``tutor_stopped_speaking``, or the end of the session).
+      segment current at the last sentence of the tutor's answering turn (up to
+      its next ``tutor_stopped_speaking``, or the end of the session).
 
     A time is None when the trace never shows it.
     """
@@ -111,13 +112,19 @@ class Interruption:
         return self.answer_started - self.learner_stopped
 
 
+# How much later than an interruption the local voice detection may be sure the learner spoke.
+DETECTION = 1.0
+
+
 def interruptions(trace: list[dict]) -> list[Interruption]:
     """Every time the learner cut the tutor off by speaking, with how fast the tutor reacted.
 
     An interruption is an ``interruption`` event caused by the learner (not by a
-    pause). It belongs to the last ``learner_started_speaking`` before it.
+    pause). It belongs to the ``learner_started_speaking`` with the latest onset
+    before it, which may be written up to :data:`DETECTION` seconds after it: the
+    speech-to-speech service may cut the tutor off before the local voice
+    detection is sure the learner speaks.
     """
-    found = []
     segment: str | None = None
     segments: list[str | None] = []  # the segment current at each event
     for event in trace:
@@ -128,39 +135,46 @@ def interruptions(trace: list[dict]) -> list[Interruption]:
         segments.append(segment)
 
     def first(kind: str, after: int) -> int | None:
-        return next((i for i in range(after + 1, len(trace)) if trace[i]["type"] == kind), None)
+        return next((j for j in range(after + 1, len(trace)) if trace[j]["type"] == kind), None)
 
+    found = []
     for i, event in enumerate(trace):
         if event["type"] != "interruption" or event.get("cause", "learner") != "learner":
             continue
-        started = next(
-            (j for j in range(i, -1, -1) if trace[j]["type"] == "learner_started_speaking"), None
-        )
-        if started is None:
+        candidates = [
+            j
+            for j, e in enumerate(trace)
+            if e["type"] == "learner_started_speaking"
+            and e["onset"] <= event["t"]
+            and e["t"] <= event["t"] + DETECTION
+        ]
+        if not candidates:
             continue
+        started = max(candidates, key=lambda j: trace[j]["onset"])
         onset = trace[started]["onset"]
-        stopped_voice = next(
-            (
-                j
-                for j in range(started, len(trace))
-                if trace[j]["type"] == "tutor_stopped_speaking" and trace[j]["t"] >= onset
-            ),
+        voice_stopped = next(
+            (e["t"] for e in trace if e["type"] == "tutor_stopped_speaking" and e["t"] >= onset),
             None,
         )
-        learner_stopped = first("learner_stopped_speaking", started)
-        answer = first("tutor_started_speaking", learner_stopped) if learner_stopped else None
-        answer_end = first("tutor_stopped_speaking", answer) if answer is not None else None
+        # The tutor stopped at the interruption: it next starts speaking to answer.
+        answer = first("tutor_started_speaking", started)
+        before_answer = range(started + 1, len(trace) if answer is None else answer)
+        stops = [j for j in before_answer if trace[j]["type"] == "learner_stopped_speaking"]
+        turn_end = None if answer is None else first("tutor_stopped_speaking", answer)
+        said = [
+            j
+            for j in range(len(trace) if answer is None else answer, turn_end or len(trace))
+            if trace[j]["type"] == "tutor_sentence"
+        ]
         found.append(
             Interruption(
                 at=event["t"],
                 learner_started=onset,
-                voice_stopped=trace[stopped_voice]["t"] if stopped_voice is not None else None,
-                learner_stopped=trace[learner_stopped]["end"] if learner_stopped else None,
-                answer_started=trace[answer]["t"] if answer is not None else None,
+                voice_stopped=voice_stopped,
+                learner_stopped=trace[stops[-1]]["end"] if stops else None,
+                answer_started=None if answer is None else trace[answer]["t"],
                 segment=segments[i],
-                resumed_segment=segments[answer_end if answer_end is not None else -1]
-                if answer is not None
-                else None,
+                resumed_segment=segments[said[-1]] if said else None,
             )
         )
     return found

@@ -151,3 +151,116 @@ def _named_after_reconnection(trace, word) -> bool:
         and word in e["text"].lower()
         for e in trace
     )
+
+
+async def learner_voice(config, text: str) -> bytes:
+    """``text`` spoken out loud, as 16 kHz mono PCM: Gemini Live reads it, as a learner would."""
+    import numpy as np
+    from google import genai
+    from pipecat.services.google.utils import gemini_api_http_options
+
+    client = genai.Client(api_key=config.api_key, http_options=gemini_api_http_options(None))
+    setup = {
+        "response_modalities": ["AUDIO"],
+        "system_instruction": "You read sentences aloud in Spanish, word for word.",
+    }
+    audio = bytearray()
+    async with client.aio.live.connect(model=config.model, config=setup) as voice:
+        await voice.send_realtime_input(
+            text=f"Lee en voz alta esta frase, tal cual, sin decir nada más: «{text}»"
+        )
+        async for message in voice.receive():
+            content = message.server_content
+            if content and content.model_turn:
+                for part in content.model_turn.parts or []:
+                    if part.inline_data and part.inline_data.data:
+                        audio += part.inline_data.data
+            if content and content.turn_complete:
+                break
+    samples = np.frombuffer(bytes(audio), dtype=np.int16).astype(np.float32)
+    at_16k = np.interp(np.arange(0, len(samples), 1.5), np.arange(len(samples)), samples)
+    return at_16k.astype(np.int16).tobytes()
+
+
+async def test_a_real_interruption_is_timed_in_the_trace():
+    """The learner asks a question while the tutor speaks; the trace times the stop and the answer.
+
+    The learner's voice is real speech (Gemini Live reading the question), fed as the
+    microphone between stretches of silence, with Silero marking when it starts and stops.
+    """
+    from pipecat.audio.vad.silero import SileroVADAnalyzer
+    from pipecat.frames.frames import InputAudioRawFrame
+    from tizzai.checks import interruptions
+
+    config = load_config()
+    question = await learner_voice(config, "Perdona, una pregunta: ¿quién lee la respuesta?")
+    catalog = LessonCatalog(config.public_lessons, config.private_lessons)
+    lesson = load_lesson(catalog.path(config.default_lesson))
+    session = Session(lesson, trace_dir=config.trace_dir, model=config.model)
+    worker = PipelineWorker(
+        session.pipeline(
+            gemini_live(config, session), transport_out=HeadlessDevice(), vad=SileroVADAnalyzer()
+        ),
+        observers=session.observers(),
+        cancel_on_idle_timeout=False,
+        processor_unusable_policy=ProcessorUnusablePolicy.END,
+    )
+    chunk = 320 * 2  # 20 ms at 16 kHz
+    speech: list[bytes] = []
+    fed: list[float] = []
+
+    async def microphone() -> None:
+        while True:
+            if speech and not fed:
+                # The exact time the question's audio starts: Silero's onset is an estimate.
+                fed.append(session.trace.record("test_question_audio_started")["t"])
+            audio = speech.pop(0) if speech else bytes(chunk)
+            await worker.queue_frame(InputAudioRawFrame(audio, sample_rate=16000, num_channels=1))
+            await asyncio.sleep(0.02)
+
+    @worker.event_handler("on_pipeline_started")
+    async def started(worker, frame):
+        await session.start(worker)
+
+    runner = WorkerRunner(handle_sigint=False)
+    await runner.add_workers(worker)
+    running = asyncio.create_task(runner.run())
+    mic = asyncio.create_task(microphone())
+    asked = False
+    try:
+        for _ in range(180):  # up to 90 s
+            await asyncio.sleep(0.5)
+            trace = read_trace(session.trace_path)
+            sentences = [e for e in trace if e["type"] == "tutor_sentence"]
+            speaking = sum(e["type"] == "tutor_started_speaking" for e in trace) > sum(
+                e["type"] == "tutor_stopped_speaking" for e in trace
+            )
+            if not asked and len(sentences) >= 1 and speaking:
+                # Into the segment, while the tutor speaks.
+                speech.extend(question[i : i + chunk] for i in range(0, len(question), chunk))
+                asked = True
+            found = interruptions(trace)
+            if found and found[0].answer_started is not None:
+                await asyncio.sleep(8)  # the answer, and the way back to the segment
+                break
+    finally:
+        mic.cancel()
+        await runner.cancel()
+        await running
+        session.end()
+
+    trace = read_trace(session.trace_path)
+    print(f"\ntrace: {session.trace_path}")
+    for event in trace:
+        print(event)
+    found = interruptions(trace)
+    print(f"\ninterruptions: {found}")
+    assert asked, "the tutor never spoke"
+    assert found, "the learner's question did not interrupt the tutor"
+    first = found[0]
+    print(f"stop latency: {first.stop_latency}, answer latency: {first.answer_latency}")
+    if first.voice_stopped is not None:
+        print(f"stop latency from the question's first audio: {first.voice_stopped - fed[0]}")
+    print(f"segment: {first.segment}, resumed: {first.resumed_segment}")
+    assert first.voice_stopped is not None
+    assert first.answer_started is not None

@@ -2,7 +2,8 @@
 
 from pathlib import Path
 
-from tizzai.checks import unsignalled_sentences
+import pytest
+from tizzai.checks import interruptions, unsignalled_sentences
 from tizzai.lesson import load_lesson
 from tizzai.testing import (
     FakeTutor,
@@ -67,3 +68,68 @@ async def test_a_signal_given_after_the_sentence_starts_is_reported(tmp_path):
     )
 
     assert [v.sentence for v in unsignalled_sentences(trace)] == ["La respuesta puede fallar."]
+
+
+# Times from a live run on Gemini 4 Live: Gemini cut the tutor off before Silero was
+# sure the learner spoke, so the learner's start is written after the interruption.
+LIVE_INTERRUPTION = [
+    {"t": 2.09, "type": "segment_started", "segment": "respuesta-y-juez"},
+    {"t": 1.27, "type": "tutor_started_speaking"},
+    {"t": 4.632, "type": "interruption", "cause": "learner"},
+    {"t": 4.640, "type": "tutor_stopped_speaking"},
+    {"t": 4.736, "type": "learner_started_speaking", "onset": 4.536},
+    {"t": 7.185, "type": "learner_stopped_speaking", "end": 6.985},
+    {"t": 7.923, "type": "learner_said", "text": "¿Quién lee la respuesta?"},
+    {"t": 8.411, "type": "tutor_started_speaking"},
+    {
+        "t": 9.178,
+        "type": "tutor_sentence",
+        "text": "Exacto, tú actúas como el juez.",
+        "started_at": 8.403,
+    },
+    {"t": 19.746, "type": "tutor_stopped_speaking"},
+]
+
+
+def test_an_interruption_is_timed_from_the_learners_onset_even_when_detected_late():
+    [found] = interruptions(LIVE_INTERRUPTION)
+
+    assert found.stop_latency == pytest.approx(0.104)
+    assert found.answer_latency == pytest.approx(1.426)
+    assert found.segment == found.resumed_segment == "respuesta-y-juez"
+
+
+def test_a_pause_is_not_an_interruption_by_the_learner():
+    trace = [
+        {"t": 1.0, "type": "tutor_started_speaking"},
+        {"t": 1.5, "type": "paused", "by": "button"},
+        {"t": 1.5, "type": "interruption", "cause": "pause"},
+        {"t": 1.51, "type": "tutor_stopped_speaking"},
+    ]
+
+    assert interruptions(trace) == []
+
+
+def test_the_answer_is_timed_from_the_end_of_a_question_with_pauses_in_it():
+    # From a second live run: the learner paused twice while asking.
+    trace = [
+        {"t": 1.19, "type": "segment_started", "segment": "respuesta-y-juez"},
+        {"t": 2.84, "type": "tutor_started_speaking"},
+        {"t": 5.935, "type": "interruption", "cause": "learner"},
+        {"t": 5.939, "type": "tutor_stopped_speaking"},
+        {"t": 6.125, "type": "learner_started_speaking", "onset": 5.925},
+        {"t": 6.566, "type": "learner_stopped_speaking", "end": 6.366},
+        {"t": 6.857, "type": "learner_started_speaking", "onset": 6.657},
+        {"t": 7.810, "type": "learner_stopped_speaking", "end": 7.610},
+        {"t": 8.150, "type": "learner_started_speaking", "onset": 7.950},
+        {"t": 9.725, "type": "learner_stopped_speaking", "end": 9.525},
+        {"t": 11.435, "type": "tutor_started_speaking"},
+        {"t": 15.154, "type": "tutor_sentence", "text": "Como decía...", "started_at": 11.829},
+        {"t": 19.802, "type": "segment_ended", "segment": "respuesta-y-juez"},
+    ]
+
+    [found] = interruptions(trace)
+
+    assert found.learner_started == 5.925
+    assert found.answer_latency == pytest.approx(1.910)
+    assert found.resumed_segment == "respuesta-y-juez"
