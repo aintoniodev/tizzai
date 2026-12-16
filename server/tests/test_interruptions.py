@@ -40,13 +40,16 @@ async def test_the_voice_stops_within_300_ms_of_the_learner_starting_to_speak(tm
         answers=[[say("Es lo que contesta el modelo.", 0.3)]],
     )
 
-    _, trace = await run(
+    session, trace = await run(
         tmp_path, tutor, interrupt("¿Qué respuesta?", during="Empezamos", seconds=0.4)
     )
 
     [found] = interruptions(trace)
     assert found.voice_stopped is not None
-    assert 0 <= found.stop_latency <= 0.3
+    assert found.stop_latency >= 0
+    # Timed by the voice the learner hears over their own, not by the wall clock, which
+    # a busy machine stretches. test_checks times the trace's measure on fixed times.
+    assert session.device.voice_over_learner <= 0.3
 
 
 async def test_the_answer_starts_within_1_s_of_the_learner_stopping(tmp_path):

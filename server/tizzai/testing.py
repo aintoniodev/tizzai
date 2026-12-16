@@ -679,6 +679,16 @@ class HeadlessDevice(BaseOutputTransport):
             )
         )
         self.messages: list[dict] = []
+        # Seconds of the tutor's voice played while the learner was speaking.
+        self.voice_over_learner = 0.0
+        self._learner_speaking = False
+
+    async def process_frame(self, frame: Frame, direction: FrameDirection) -> None:
+        if isinstance(frame, VADUserStartedSpeakingFrame):
+            self._learner_speaking = True
+        elif isinstance(frame, VADUserStoppedSpeakingFrame):
+            self._learner_speaking = False
+        await super().process_frame(frame, direction)
 
     async def start(self, frame: StartFrame) -> None:
         await super().start(frame)
@@ -688,7 +698,10 @@ class HeadlessDevice(BaseOutputTransport):
         self.messages.append(frame.message)
 
     async def write_audio_frame(self, frame: OutputAudioRawFrame) -> bool:
-        await asyncio.sleep(len(frame.audio) / (frame.sample_rate * 2 * frame.num_channels))
+        seconds = len(frame.audio) / (frame.sample_rate * 2 * frame.num_channels)
+        if self._learner_speaking:
+            self.voice_over_learner += seconds
+        await asyncio.sleep(seconds)
         return True
 
     def board_ops(self) -> list[dict]:
