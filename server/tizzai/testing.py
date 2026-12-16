@@ -47,6 +47,7 @@ from pipecat.frames.frames import (
     VADUserStartedSpeakingFrame,
     VADUserStoppedSpeakingFrame,
 )
+from pipecat.observers.base_observer import BaseObserver, FramePushed
 from pipecat.pipeline.pipeline import Pipeline
 from pipecat.pipeline.worker import PipelineWorker, ProcessorUnusablePolicy
 from pipecat.processors.aggregators.llm_context import LLMContext
@@ -63,7 +64,7 @@ from tizzai.config import FREE_TIER_MODELS, Config
 from tizzai.gemini import gemini_live
 from tizzai.host import SessionHost
 from tizzai.lesson import Lesson
-from tizzai.session import Session
+from tizzai.session import Session, SpeechGate
 
 FAKE_MODEL = "fake-s2s"
 
@@ -214,6 +215,65 @@ class LearnerSpeech(DataFrame):
     seconds: float = 0.0
 
 
+@dataclass
+class _Traced(DataFrame):
+    """Test-only: follows what the fake pushed; once the trace has seen it, so has the rest.
+
+    The session writes a tool call the moment the fake makes it, but the tutor's
+    words only once they pass the speech gate, a few processors on, and the
+    learner's once the trace observer gets to them, from a queue. Under load
+    those lags outgrow the fake's pauses and put its next call before words it
+    said first.
+    """
+
+    seen: asyncio.Future | None = None
+
+
+class _TracedTap(BaseObserver):
+    """The session's observers, on one queue, telling the fake when they have seen its words.
+
+    A :class:`_Traced` frame comes after the words the fake pushed before it, so
+    once it has gone through the observers, those words are in the trace: the
+    tutor's when the speech gate lets the frame out (the gate writes them as it
+    passes them), the learner's when the fake first pushes it upstream.
+    """
+
+    def __init__(self, observers: list[BaseObserver]) -> None:
+        super().__init__()
+        self._observers = observers
+
+    async def setup(self, task_manager) -> None:
+        await super().setup(task_manager)
+        for observer in self._observers:
+            await observer.setup(task_manager)
+
+    async def cleanup(self) -> None:
+        for observer in self._observers:
+            await observer.cleanup()
+        await super().cleanup()
+
+    async def on_pipeline_started(self) -> None:
+        for observer in self._observers:
+            await observer.on_pipeline_started()
+
+    async def on_processor_setup(self, data) -> None:
+        for observer in self._observers:
+            await observer.on_processor_setup(data)
+
+    async def on_process_frame(self, data) -> None:
+        for observer in self._observers:
+            await observer.on_process_frame(data)
+
+    async def on_push_frame(self, data: FramePushed) -> None:
+        for observer in self._observers:
+            if data.first_push or observer.observe_every_push:
+                await observer.on_push_frame(data)
+        frame = data.frame
+        if isinstance(frame, _Traced) and not frame.seen.done():
+            if data.direction == FrameDirection.UPSTREAM or isinstance(data.source, SpeechGate):
+                frame.seen.set_result(None)
+
+
 @dataclass(frozen=True)
 class _Missed:
     """The obedient fake calls the tool for a missed answer and does the steps it returns."""
@@ -295,6 +355,9 @@ class FakeTutor(LLMService):
         self._started = False
         self._calls = 0
         self.turns_done: asyncio.Queue[None] = asyncio.Queue()
+        # Set by run_headless_session, which taps the observers: each sentence and
+        # each learner's words are in the trace before the fake goes on.
+        self.waits_for_trace = False
 
     def service_metadata_frame(self) -> LLMServiceMetadataFrame:
         # Like Gemini Live: a realtime service that detects the learner's turns
@@ -348,6 +411,7 @@ class FakeTutor(LLMService):
             TranscriptionFrame(utterance.text, user_id="learner", timestamp=""),
             FrameDirection.UPSTREAM,
         )
+        await self._traced(FrameDirection.UPSTREAM)
         await asyncio.sleep(self._answer_seconds)
         if self._cut is not None and self._cut_by_learner:
             if utterance.intent in ("skip", "go_back"):
@@ -422,8 +486,13 @@ class FakeTutor(LLMService):
     async def _play(self) -> None:
         try:
             await self._play_steps()
-        finally:
             self._reply_task = None
+            # The reply is over once the trace has all of it: what comes next (the
+            # learner's words, a mark on the board) is recorded after it.
+            await self._traced(FrameDirection.DOWNSTREAM)
+        finally:
+            if self._reply_task is asyncio.current_task():
+                self._reply_task = None
             self.turns_done.put_nowait(None)
 
     async def _play_steps(self) -> None:
@@ -433,6 +502,10 @@ class FakeTutor(LLMService):
         await self.push_frame(TTSStartedFrame())
         while self._left:
             step = self._left[0]
+            if isinstance(step, (Call, _Missed)):
+                # The session records a call the moment it is made: first let the
+                # trace take the words said before it.
+                await self._traced(FrameDirection.DOWNSTREAM)
             if isinstance(step, _Missed):
                 result = await self._call(tutor.ANSWER_MISSED, {"segment_id": self._segment})
                 self._left[1:1] = _steps_in(result.get("steps", ""), self._sentence_seconds)
@@ -490,6 +563,14 @@ class FakeTutor(LLMService):
             await self.push_frame(frame)
             await self.push_frame(_voice(seconds))
             await asyncio.sleep(seconds)
+
+    async def _traced(self, direction: FrameDirection) -> None:
+        """Wait until the trace has what the fake pushed ``direction`` so far."""
+        if not self.waits_for_trace:
+            return
+        seen = asyncio.get_running_loop().create_future()
+        await self.push_frame(_Traced(seen=seen), direction)
+        await seen
 
 
 SAMPLE_RATE = 16000
@@ -584,9 +665,12 @@ async def run_headless_session(
     """
     session = Session(lesson, trace_dir=trace_dir, model=FAKE_MODEL)
     tutor_service.instructions = session.instructions()
+    tutor_service.waits_for_trace = True
     device = HeadlessDevice()
     pipeline: Pipeline = session.pipeline(tutor_service, transport_out=device)
-    worker = PipelineWorker(pipeline, observers=session.observers(), cancel_on_idle_timeout=False)
+    worker = PipelineWorker(
+        pipeline, observers=[_TracedTap(session.observers())], cancel_on_idle_timeout=False
+    )
     started = asyncio.Event()
 
     @worker.event_handler("on_pipeline_started")
@@ -745,8 +829,9 @@ class _FakeLiveConnection:
     ``interrupted`` and drops the rest of the tutor's turn, as Gemini does.
     """
 
-    def __init__(self, steps: list[Step], played: asyncio.Event) -> None:
+    def __init__(self, steps: list[Step], played: asyncio.Event, settle) -> None:
         self._steps = list(steps)
+        self._settle = settle
         self._asked = asyncio.Event()
         self._in_turn = False
         self._barged_in = False
@@ -762,6 +847,8 @@ class _FakeLiveConnection:
                 continue
             step = self._steps.pop(0)
             if isinstance(step, Drop):
+                # The words sent before the drop reached the learner before it.
+                await self._settle()
                 self._played.set()
                 raise _connection_dropped()
             if isinstance(step, Pause):
@@ -812,6 +899,10 @@ class _FakeLiveConnection:
         pass
 
 
+async def _settled() -> None:
+    pass
+
+
 def _connection_dropped() -> Exception:
     """What google-genai raises when the Live socket closes with an error."""
     try:
@@ -835,6 +926,8 @@ class FakeGeminiLive:
         self.connections: list[_FakeLiveConnection] = []
         self.played = asyncio.Event()  # the last connection has played its steps
         self._played_each: list[asyncio.Event] = []
+        # Set by the harness: waits until the trace has what the session got so far.
+        self.settle = _settled
 
     async def connection_played(self, index: int) -> None:
         """Wait until connection ``index`` has been opened and has played its steps."""
@@ -866,7 +959,9 @@ class FakeGeminiLive:
         self.configs.append(config)
         steps = self._scripts[index] if index < len(self._scripts) else []
         last = index >= len(self._scripts) - 1
-        connection = _FakeLiveConnection(steps, self.played if last else asyncio.Event())
+        connection = _FakeLiveConnection(
+            steps, self.played if last else asyncio.Event(), lambda: self.settle()
+        )
         self._played_each.append(connection._played)
         self.connections.append(connection)
         if last and not steps:
@@ -909,10 +1004,19 @@ async def run_offline_live_session(
     device = HeadlessDevice()
     worker = PipelineWorker(
         session.pipeline(service, transport_out=device),
-        observers=session.observers(),
+        observers=[_TracedTap(session.observers())],
         cancel_on_idle_timeout=False,
         processor_unusable_policy=ProcessorUnusablePolicy.END,
     )
+
+    async def settled() -> None:
+        # Queued at the top of the pipeline, it passes the service after the words
+        # the service has pushed so far.
+        seen = asyncio.get_running_loop().create_future()
+        await worker.queue_frame(_Traced(seen=seen))
+        await seen
+
+    gemini.settle = settled
 
     @worker.event_handler("on_pipeline_started")
     async def _started(worker, frame):
