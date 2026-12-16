@@ -3,6 +3,7 @@
 These go through the server's real routes (FastAPI's test client), as the board does.
 """
 
+import asyncio
 from pathlib import Path
 
 import pytest
@@ -124,6 +125,36 @@ class FakeVoice:
 
     async def cancel(self) -> None:
         self.hung_up = True
+
+
+class SlowVoice:
+    """A voice connection that takes a moment to hang up, as a real pipeline does."""
+
+    async def cancel(self) -> None:
+        await asyncio.sleep(0.05)
+
+
+@pytest.mark.parametrize("second", ["validar-un-juez", "juez-en-dos-trazos"])
+async def test_a_lesson_started_while_another_switch_hangs_up_waits_for_it(tmp_path, second):
+    _, host = server(tmp_path)
+    await host.start_lesson("juez-en-dos-trazos")
+    old = host.session
+    await host.take_voice("laptop", SlowVoice())
+
+    first, then = await asyncio.gather(
+        host.start_lesson("validar-un-juez", confirm=True),
+        host.start_lesson(second, confirm=True),
+    )
+
+    # Each start answers with the session it left running, and only the last one runs.
+    assert first.lesson.id == "validar-un-juez"
+    assert then is host.session
+    assert then.lesson.id == second
+    ended = [s for s in (old, first) if s is not then]
+    for session in ended:
+        assert [e["type"] for e in read_trace(session.trace_path)].count("session_ended") == 1
+    traces = sorted((tmp_path / "sessions").glob("*.jsonl"))
+    assert len(traces) == 1 + len({first, then})
 
 
 def test_a_confirmed_switch_ends_the_session_on_every_device_and_starts_the_new_one(tmp_path):

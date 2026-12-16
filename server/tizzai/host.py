@@ -102,6 +102,8 @@ class SessionHost:
         self._links: set[DeviceLink] = set()
         self.voice_device: str | None = None
         self._voice_runner: WorkerRunner | None = None
+        # One lesson start at a time: ending a session awaits its voice hanging up.
+        self._starting = asyncio.Lock()
 
     @property
     def session(self) -> Session:
@@ -117,14 +119,15 @@ class SessionHost:
         Another lesson replaces a running session only once the learner confirmed it:
         without ``confirm``, raises SessionRunning and nothing changes.
         """
-        if self._session is not None and self._session.lesson.id == lesson:
-            return self._session
-        if self._session is not None and not confirm:
-            raise SessionRunning(self._session.lesson.id)
-        session = self._new_session(lesson)  # refused before the current session ends
-        await self.end_session()
-        self._open(session)
-        return session
+        async with self._starting:
+            if self._session is not None and self._session.lesson.id == lesson:
+                return self._session
+            if self._session is not None and not confirm:
+                raise SessionRunning(self._session.lesson.id)
+            session = self._new_session(lesson)  # refused before the current session ends
+            await self.end_session()
+            self._open(session)
+            return session
 
     def _open(self, session: Session) -> None:
         self._session = session
