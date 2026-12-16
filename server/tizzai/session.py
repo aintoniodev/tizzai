@@ -92,7 +92,14 @@ class Session:
                 self.trace.close()
                 raise SessionRefused(error, self.trace.path) from error
         self.lesson = lesson
-        self.board = Board(session=self.trace.path.stem)
+        self.board = Board(
+            session=self.trace.path.stem,
+            tutor_ids=(
+                shape.id
+                for segment in lesson.segments
+                for shape in (*segment.shapes, *segment.another_way.shapes)
+            ),
+        )
         self.current_segment: Segment | None = None  # none until the tutor enters the first
         self._misses: dict[str, int] = {}  # missed answers to each segment's check question
         self.learner_speaking = False  # as the local voice detection hears it

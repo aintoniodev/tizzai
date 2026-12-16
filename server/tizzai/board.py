@@ -29,8 +29,8 @@ The other operations, with the fields they carry besides ``type`` and ``seq``:
 
 Operations that name a shape need it on the board already; the server refuses
 the others (:class:`BoardError`), and so it refuses a mark it cannot read,
-whose id is the tutor's, or that reaches more than ``MAX_COORDINATE`` from the
-origin.
+whose id is the tutor's (a shape of the lesson or an arrow, drawn yet or not),
+or that reaches more than ``MAX_COORDINATE`` from the origin.
 
 A device that connects or reconnects first gets a snapshot, then the live
 operations (see :mod:`tizzai.host`)::
@@ -52,7 +52,7 @@ also gets them as RTVI server messages; devices apply each ``seq`` once.
 """
 
 import math
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import asdict
 
 from tizzai.annotation import KINDS as ANNOTATION_KINDS
@@ -83,8 +83,11 @@ class BoardError(ValueError):
 class Board:
     """The server's copy of the board: the operations applied so far, in order."""
 
-    def __init__(self, session: str | None = None) -> None:
+    def __init__(self, session: str | None = None, tutor_ids: Iterable[str] = ()) -> None:
+        """``tutor_ids`` are the ids the tutor may draw later (the lesson's shapes):
+        a learner mark cannot take one, or the board would hold two elements with it."""
         self.session = session
+        self._reserved = set(tutor_ids)
         self.ops: list[dict] = []
         self.shapes: dict[str, Shape] = {}
         self.crossed_out: set[str] = set()
@@ -174,7 +177,7 @@ class Board:
         return self._append({"op": "annotation-removed", "id": annotation_id})
 
     def _tutor_ids(self) -> set[str]:
-        return set(self.shapes) | self.arrows
+        return set(self.shapes) | self.arrows | self._reserved
 
     @property
     def frozen(self) -> str | None:
@@ -219,7 +222,8 @@ def _learner_mark(element: object, tutor_ids: set[str]) -> dict:
     mark_id = element.get("id")
     if not isinstance(mark_id, str) or not mark_id or len(mark_id) > 100:
         raise BoardError("a learner mark needs an id")
-    if mark_id in tutor_ids or mark_id.startswith(_TUTOR_PREFIXES):
+    # An arrow's id is "<from>-><to>", whether the tutor has drawn it yet or not.
+    if mark_id in tutor_ids or mark_id.startswith(_TUTOR_PREFIXES) or "->" in mark_id:
         raise BoardError(f"{mark_id!r} is the tutor's, not a learner mark")
     if element.get("type") not in ANNOTATION_KINDS:
         raise BoardError(f"a learner mark cannot be a {element.get('type')!r}")
