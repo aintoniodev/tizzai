@@ -1,24 +1,10 @@
 // Seam 2, board sync: one session, two devices (a laptop and an iPad), one board.
 // The session server runs a scripted fake tutor (tests/fake/session.yaml) and is
 // reached the way a real device reaches it: board over WebSocket, voice over WebRTC.
-import { type Browser, type BrowserContext, expect, type Page, test } from "@playwright/test";
-
-const LAPTOP = { viewport: { width: 1440, height: 900 } };
-const IPAD = { viewport: { width: 1180, height: 820 }, hasTouch: true, deviceScaleFactor: 2 };
+import { expect, type Page, test } from "@playwright/test";
+import { closePaired, IPAD, LAPTOP, pairOpen } from "./helpers";
 
 type Mark = { id: string; type: string; x: number; y: number; width: number; height: number; label?: string };
-
-const contexts: BrowserContext[] = [];
-
-async function open(browser: Browser, device: typeof LAPTOP | typeof IPAD): Promise<Page> {
-  const context = await browser.newContext({ ...device, permissions: ["microphone"] });
-  contexts.push(context);
-  const page = await context.newPage();
-  await page.goto("/");
-  await expect(page.getByTestId("board")).toHaveText("conectada");
-  await expect(page.getByTestId("voice")).not.toHaveText("");
-  return page;
-}
 
 /** The board as the learner sees it: every shape, where it is, and the label written on it. */
 async function board(page: Page): Promise<Mark[]> {
@@ -36,9 +22,7 @@ async function board(page: Page): Promise<Mark[]> {
   });
 }
 
-test.afterEach(async () => {
-  for (const context of contexts.splice(0)) await context.close();
-});
+test.afterEach(closePaired);
 
 const ids = async (page: Page) => (await board(page)).map((m) => m.id);
 
@@ -49,9 +33,9 @@ test.beforeEach(async ({ request }) => {
   expect((await request.post("/api/test/reset")).ok()).toBe(true);
 });
 
-test("the same operation stream ends in the same board on a laptop and an iPad", async ({ browser }) => {
-  const laptop = await open(browser, LAPTOP);
-  const ipad = await open(browser, IPAD);
+test("the same operation stream ends in the same board on a laptop and an iPad", async ({ browser, request }) => {
+  const laptop = await pairOpen(browser, request, LAPTOP);
+  const ipad = await pairOpen(browser, request, IPAD);
 
   await laptop.getByTestId("start").click();
 
@@ -61,20 +45,26 @@ test("the same operation stream ends in the same board on a laptop and an iPad",
   expect((await board(ipad)).map((m) => m.label)).toEqual(["A", "B"]);
 });
 
-test("a device that opens the board mid-session receives the board drawn so far", async ({ browser }) => {
-  const laptop = await open(browser, LAPTOP);
+test("a device that opens the board mid-session receives the board drawn so far", async ({
+  browser,
+  request,
+}) => {
+  const laptop = await pairOpen(browser, request, LAPTOP);
   await laptop.getByTestId("start").click();
   await expect.poll(() => ids(laptop), { timeout: 10_000 }).toEqual(["a", "b"]);
 
-  const ipad = await open(browser, IPAD);
+  const ipad = await pairOpen(browser, request, IPAD);
 
   await expect.poll(() => ids(ipad)).toEqual(["a", "b"]);
   expect(await board(ipad)).toEqual(await board(laptop));
 });
 
-test("a device that drops and reconnects mid-session catches up on what it missed", async ({ browser }) => {
-  const laptop = await open(browser, LAPTOP);
-  const ipad = await open(browser, IPAD);
+test("a device that drops and reconnects mid-session catches up on what it missed", async ({
+  browser,
+  request,
+}) => {
+  const laptop = await pairOpen(browser, request, LAPTOP);
+  const ipad = await pairOpen(browser, request, IPAD);
   await laptop.getByTestId("start").click();
   await expect.poll(() => ids(ipad), { timeout: 10_000 }).toEqual(["a"]);
 
@@ -89,9 +79,12 @@ test("a device that drops and reconnects mid-session catches up on what it misse
   expect(await board(ipad)).toEqual(await board(laptop));
 });
 
-test("switching the voice device mid-session moves the microphone and the session goes on", async ({ browser }) => {
-  const laptop = await open(browser, LAPTOP);
-  const ipad = await open(browser, IPAD);
+test("switching the voice device mid-session moves the microphone and the session goes on", async ({
+  browser,
+  request,
+}) => {
+  const laptop = await pairOpen(browser, request, LAPTOP);
+  const ipad = await pairOpen(browser, request, IPAD);
   await expect(ipad.getByTestId("voice")).toHaveText("Nadie tiene la voz");
 
   await laptop.getByTestId("start").click();
@@ -115,9 +108,10 @@ test("switching the voice device mid-session moves the microphone and the sessio
 
 test("choosing another lesson on a second device asks first, and once confirmed both boards switch", async ({
   browser,
+  request,
 }) => {
-  const laptop = await open(browser, LAPTOP);
-  const ipad = await open(browser, IPAD);
+  const laptop = await pairOpen(browser, request, LAPTOP);
+  const ipad = await pairOpen(browser, request, IPAD);
   await laptop.getByTestId("start").click();
   await expect.poll(() => ids(ipad), { timeout: 10_000 }).toEqual(["a", "b"]);
   const picker = ipad.getByRole("combobox", { name: "Lección" });
@@ -150,9 +144,9 @@ test("choosing another lesson on a second device asks first, and once confirmed 
   await expect(laptop.getByRole("combobox", { name: "Lección" })).toHaveValue("una-forma");
 });
 
-test("choosing the lesson being given joins it, with no question", async ({ browser }) => {
-  const laptop = await open(browser, LAPTOP);
-  const ipad = await open(browser, IPAD);
+test("choosing the lesson being given joins it, with no question", async ({ browser, request }) => {
+  const laptop = await pairOpen(browser, request, LAPTOP);
+  const ipad = await pairOpen(browser, request, IPAD);
   await laptop.getByTestId("start").click();
   await expect.poll(() => ids(ipad), { timeout: 10_000 }).toEqual(["a", "b"]);
   await laptop.getByRole("button", { name: "Terminar", exact: true }).click();

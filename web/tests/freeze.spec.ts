@@ -1,6 +1,7 @@
 // Interruptions and pauses on the board: a freeze stops the board animating at once,
 // and the pause button reaches the session server from any device.
-import { type Browser, type BrowserContext, expect, type Page, test } from "@playwright/test";
+import { expect, type Page, test } from "@playwright/test";
+import { closePaired, pairOpen } from "./helpers";
 
 const shape = (seq: number, id: string, x: number) => ({
   type: "board-op",
@@ -11,25 +12,11 @@ const shape = (seq: number, id: string, x: number) => ({
 const freeze = (seq: number, reason = "interruption") => ({ type: "board-op", seq, op: "freeze", reason });
 const unfreeze = (seq: number) => ({ type: "board-op", seq, op: "unfreeze" });
 
-const contexts: BrowserContext[] = [];
-
-async function open(browser: Browser): Promise<Page> {
-  const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, permissions: ["microphone"] });
-  contexts.push(context);
-  const page = await context.newPage();
-  await page.goto("/");
-  await expect(page.getByTestId("board")).toHaveText("conectada");
-  await expect(page.getByTestId("voice")).not.toHaveText("");
-  return page;
-}
-
 test.beforeEach(async ({ request }) => {
   expect((await request.post("/api/test/reset")).ok()).toBe(true);
 });
 
-test.afterEach(async () => {
-  for (const context of contexts.splice(0)) await context.close();
-});
+test.afterEach(closePaired);
 
 /** Sample the stroke layer every frame for `ms` after receiving `ops`. */
 async function watch(page: Page, ops: object[], ms: number) {
@@ -58,8 +45,11 @@ async function watch(page: Page, ops: object[], ms: number) {
   );
 }
 
-test("on freeze the board stops animating at once, and animates again once unfrozen", async ({ browser }) => {
-  const page = await open(browser);
+test("on freeze the board stops animating at once, and animates again once unfrozen", async ({
+  browser,
+  request,
+}) => {
+  const page = await pairOpen(browser, request);
 
   // A stroke is half drawn when the freeze arrives.
   const drawing = await watch(page, [shape(1, "a", 120)], 200);
@@ -81,9 +71,9 @@ test("on freeze the board stops animating at once, and animates again once unfro
   await expect(page.getByTestId("frozen")).toHaveAttribute("data-reason", "");
 });
 
-test("the pause button pauses and resumes the session on every device", async ({ browser }) => {
-  const laptop = await open(browser);
-  const ipad = await open(browser);
+test("the pause button pauses and resumes the session on every device", async ({ browser, request }) => {
+  const laptop = await pairOpen(browser, request);
+  const ipad = await pairOpen(browser, request);
   await laptop.getByTestId("start").click();
   await expect(laptop.getByTestId("pause")).toHaveText("Pausa", { timeout: 10_000 });
 
@@ -102,8 +92,8 @@ test("the pause button pauses and resumes the session on every device", async ({
   }
 });
 
-test("a device that opens a frozen board sees it frozen", async ({ browser }) => {
-  const page = await open(browser);
+test("a device that opens a frozen board sees it frozen", async ({ browser, request }) => {
+  const page = await pairOpen(browser, request);
   await page.evaluate(
     (ops) => window.__tizzai!.receive({ type: "board-snapshot", seq: 2, ops }),
     [shape(1, "a", 120), freeze(2, "pause")],

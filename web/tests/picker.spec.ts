@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { closePaired, pairOpen } from "./helpers";
 
 // What the session server lists at /api/lessons (server/tests/test_bot.py checks the server side).
 const lessons = [
@@ -8,9 +9,18 @@ const lessons = [
   { id: "roto", title: "Una lección rota", private: true, problems: ["segment 'a' has no hints"] },
 ];
 
-test("the board lists the lessons, marking private and broken ones", async ({ page }) => {
-  await page.route("/api/lessons", (route) => route.fulfill({ json: lessons }));
-  await page.goto("/");
+test.beforeEach(async ({ request }) => {
+  expect((await request.post("/api/test/reset")).ok()).toBe(true);
+});
+
+test.afterEach(closePaired);
+
+test("the board lists the lessons, marking private and broken ones", async ({ browser, request }) => {
+  const page = await pairOpen(browser, request, {
+    beforeOpen: async (opened) => {
+      await opened.route("/api/lessons", (route) => route.fulfill({ json: lessons }));
+    },
+  });
 
   const picker = page.getByRole("combobox", { name: "Lección" });
   await expect(picker.getByRole("option")).toHaveText([
@@ -22,18 +32,20 @@ test("the board lists the lessons, marking private and broken ones", async ({ pa
   await expect(picker.getByRole("option", { name: /rota/ })).toBeDisabled();
 });
 
-test("the board says so when the server cannot list the lessons", async ({ page }) => {
-  await page.route("/api/lessons", (route) => route.fulfill({ status: 500, body: "boom" }));
-  await page.goto("/");
+test("the board says so when the server cannot list the lessons", async ({ browser, request }) => {
+  const page = await pairOpen(browser, request, {
+    beforeOpen: async (opened) => {
+      await opened.route("/api/lessons", (route) => route.fulfill({ status: 500, body: "boom" }));
+    },
+  });
 
   await expect(page.getByTestId("status")).toContainText("no puedo listar las lecciones");
   await expect(page.getByRole("button", { name: "Empezar la lección" })).toBeDisabled();
 });
 
-test("starting the session gives the chosen lesson", async ({ page, request }) => {
+test("starting the session gives the chosen lesson", async ({ browser, request }) => {
   // Through the session server (tizzai.fake_server): its lessons are tests/fake/lessons.
-  expect((await request.post("/api/test/reset")).ok()).toBe(true);
-  await page.goto("/");
+  const page = await pairOpen(browser, request);
   const picker = page.getByRole("combobox", { name: "Lección" });
   await expect(picker.getByRole("option")).toHaveText(["Tres formas", "Una forma sola"]);
 
@@ -49,17 +61,22 @@ test("starting the session gives the chosen lesson", async ({ page, request }) =
   await expect(page.getByRole("button", { name: "Terminar", exact: true })).toBeVisible();
 });
 
-test("the board says why the server refuses the chosen lesson", async ({ page, request }) => {
-  expect((await request.post("/api/test/reset")).ok()).toBe(true);
-  // A lesson that broke after the board listed it (server/tests/test_session_host.py).
-  await page.route("/api/session", (route) =>
-    route.fulfill({ status: 422, json: { problems: ["segment 'a' has no hints"] } }),
-  );
-  await page.goto("/");
-  await page.getByRole("combobox", { name: "Lección" }).selectOption("una-forma");
+test("the board says why the server refuses the chosen lesson", async ({ browser, request }) => {
+  // A lesson the picker lists but the session catalog does not know: the live
+  // start-result carries the server's problems (server/tests/test_session_host.py).
+  const listed = [
+    { id: "tres-formas", title: "Tres formas", private: false, problems: [] },
+    { id: "no-existe", title: "Lección que falta", private: true, problems: [] },
+  ];
+  const page = await pairOpen(browser, request, {
+    beforeOpen: async (opened) => {
+      await opened.route("/api/lessons", (route) => route.fulfill({ json: listed }));
+    },
+  });
+  await page.getByRole("combobox", { name: "Lección" }).selectOption("no-existe");
 
   await page.getByRole("button", { name: "Empezar la lección" }).click();
 
-  await expect(page.getByTestId("status")).toHaveText("error: segment 'a' has no hints");
+  await expect(page.getByTestId("status")).toHaveText("error: there is no lesson 'no-existe'");
   await expect(page.getByTestId("voice")).toHaveText("Nadie tiene la voz");
 });

@@ -1,4 +1,5 @@
 import { expect, type Page, test } from "@playwright/test";
+import { closePaired, pairOpen } from "./helpers";
 
 type Element = { id: string; type: string; text?: string };
 
@@ -25,14 +26,18 @@ async function board(page: Page): Promise<Element[]> {
   );
 }
 
-test.beforeEach(async ({ page, request }) => {
+let page: Page;
+
+test.beforeEach(async ({ browser, request }) => {
   // An empty session; the board has heard from the server before the test sends it operations.
   expect((await request.post("/api/test/reset")).ok()).toBe(true);
-  await page.goto("/");
+  page = await pairOpen(browser, request);
   await expect(page.getByTestId("voice")).toHaveText("Nadie tiene la voz");
 });
 
-test("each board operation adds the tutor's shape with its label written on it", async ({ page }) => {
+test.afterEach(closePaired);
+
+test("each board operation adds the tutor's shape with its label written on it", async () => {
 
   await page.evaluate(([a, b]) => {
     window.__tizzai!.receive(a);
@@ -49,7 +54,7 @@ test("each board operation adds the tutor's shape with its label written on it",
   await page.screenshot({ path: "test-results/board.png" });
 });
 
-test("an operation received twice is applied once", async ({ page }) => {
+test("an operation received twice is applied once", async () => {
 
   await page.evaluate((op) => {
     window.__tizzai!.receive(op);
@@ -76,7 +81,7 @@ async function shapes(page: Page): Promise<string[]> {
   return (await board(page)).filter((e) => e.type === "rectangle").map((e) => e.id);
 }
 
-test("an early operation of the old session is dropped when a new session starts", async ({ page }) => {
+test("an early operation of the old session is dropped when a new session starts", async () => {
   await page.evaluate((messages) => messages.forEach((m) => window.__tizzai!.receive(m)), [
     snapshot("vieja"),
     shape("vieja", 2, "vieja-2", 120), // waits for the old session's operation 1, which never comes
@@ -88,7 +93,7 @@ test("an early operation of the old session is dropped when a new session starts
   expect(await shapes(page)).toEqual(["nueva-1", "nueva-2"]);
 });
 
-test("a late operation of the old session is dropped once the new session's board came", async ({ page }) => {
+test("a late operation of the old session is dropped once the new session's board came", async () => {
   await page.evaluate((messages) => messages.forEach((m) => window.__tizzai!.receive(m)), [
     snapshot("vieja"),
     snapshot("nueva"),

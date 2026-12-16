@@ -2,32 +2,16 @@
 // tells the learner's marks from the tutor's shapes. The session server runs the
 // scripted fake tutor (tests/fake/session.yaml): it draws A (a rectangle at 80, 120)
 // and B (an ellipse at 400, 120, 200 x 110).
-import { type Browser, type BrowserContext, expect, type Page, test } from "@playwright/test";
-
-const LAPTOP = { viewport: { width: 1440, height: 900 } };
-const IPAD = { viewport: { width: 1180, height: 820 }, hasTouch: true, deviceScaleFactor: 2 };
+import { expect, type Page, test } from "@playwright/test";
+import { closePaired, IPAD, LAPTOP, pairOpen } from "./helpers";
 
 type Element = { id: string; type: string; strokeColor: string; by?: unknown };
-
-const contexts: BrowserContext[] = [];
-
-async function open(browser: Browser, device: typeof LAPTOP | typeof IPAD): Promise<Page> {
-  const context = await browser.newContext({ ...device, permissions: ["microphone"] });
-  contexts.push(context);
-  const page = await context.newPage();
-  await page.goto("/");
-  await expect(page.getByTestId("board")).toHaveText("conectada");
-  await expect(page.getByTestId("voice")).not.toHaveText("");
-  return page;
-}
 
 test.beforeEach(async ({ request }) => {
   expect((await request.post("/api/test/reset")).ok()).toBe(true);
 });
 
-test.afterEach(async () => {
-  for (const context of contexts.splice(0)) await context.close();
-});
+test.afterEach(closePaired);
 
 /** Every element on the board, text labels left out, with who drew it. */
 async function elements(page: Page): Promise<Element[]> {
@@ -74,9 +58,12 @@ async function lessonDrawn(laptop: Page, ipad: Page) {
   }
 }
 
-test("a circle drawn with the pencil on the iPad appears on the laptop, as the learner's", async ({ browser }) => {
-  const laptop = await open(browser, LAPTOP);
-  const ipad = await open(browser, IPAD);
+test("a circle drawn with the pencil on the iPad appears on the laptop, as the learner's", async ({
+  browser,
+  request,
+}) => {
+  const laptop = await pairOpen(browser, request, LAPTOP);
+  const ipad = await pairOpen(browser, request, IPAD);
   await lessonDrawn(laptop, ipad);
 
   await penLoop(ipad, { x: 500, y: 175 }, 135, 85);
@@ -93,15 +80,18 @@ test("a circle drawn with the pencil on the iPad appears on the laptop, as the l
   }
 });
 
-test("a mark erased on one device leaves every device, and a late device gets the marks", async ({ browser }) => {
-  const laptop = await open(browser, LAPTOP);
-  const ipad = await open(browser, IPAD);
+test("a mark erased on one device leaves every device, and a late device gets the marks", async ({
+  browser,
+  request,
+}) => {
+  const laptop = await pairOpen(browser, request, LAPTOP);
+  const ipad = await pairOpen(browser, request, IPAD);
   await lessonDrawn(laptop, ipad);
   await penLoop(ipad, { x: 500, y: 175 }, 135, 85);
   await penLoop(ipad, { x: 190, y: 165 }, 150, 75);
   await expect.poll(() => marks(laptop)).toHaveLength(2);
 
-  const late = await open(browser, LAPTOP);
+  const late = await pairOpen(browser, request, LAPTOP);
   await expect.poll(() => marks(late)).toEqual(await marks(laptop));
 
   const [first] = await marks(laptop);

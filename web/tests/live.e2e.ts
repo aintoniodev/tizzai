@@ -1,11 +1,16 @@
 // A live end-to-end session in headless Chromium: real session server, real Gemini Live,
 // a fake microphone. It spends free quota, so it is not part of `npm test`.
-// Run it by hand: start the server (`uv run tizzai`), then `npx playwright test -c playwright.live.config.ts`.
+// Run it by hand: start the server (`uv run tizzai`), set TIZZAI_OWNER_TOKEN to the
+// owner token printed by the server (or run a server with open pairing), then
+// `npx playwright test -c playwright.live.config.ts`.
 import { expect, test } from "@playwright/test";
+import { closePaired, pairOpen } from "./helpers";
 
-test("the tutor draws both shapes on the board over WebRTC", async ({ page }) => {
+test.afterEach(closePaired);
+
+test("the tutor draws both shapes on the board over WebRTC", async ({ browser, request }) => {
   test.setTimeout(90_000);
-  await page.goto("/");
+  const page = await pairOpen(browser, request);
   await page.getByTestId("start").click();
   await expect
     .poll(

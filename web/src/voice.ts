@@ -1,7 +1,8 @@
 // The voice device: microphone and speaker through Pipecat's client over SmallWebRTC.
 // On the laptop (localhost) the browser allows the microphone without HTTPS; other
 // devices need the board over HTTPS (Tailscale, see the README).
-// Connecting makes this device the voice device: the server stops the previous one.
+// Connecting takes the voice lease for this device: the server stops the previous
+// device's pipeline and broadcasts the new holder over the live link.
 
 import { PipecatClient } from "@pipecat-ai/client-js";
 import { SmallWebRTCTransport } from "@pipecat-ai/small-webrtc-transport";

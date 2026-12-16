@@ -7,6 +7,7 @@ declare const process: { env: Record<string, string | undefined> };
 // TIZZAI_FAKE_SERVER_PORT and TIZZAI_WEB_PORT let several checkouts run them side by side.
 const SERVER = Number(process.env.TIZZAI_FAKE_SERVER_PORT ?? 7869);
 const BOARD = Number(process.env.TIZZAI_WEB_PORT ?? 5199);
+const STATE_DIR = process.env.TIZZAI_STATE_DIR ?? `/tmp/tizzai-web-tests-${SERVER}-${BOARD}`;
 
 export default defineConfig({
   testDir: "tests",
@@ -16,7 +17,12 @@ export default defineConfig({
     {
       command: `uv run python -m tizzai.fake_server --port ${SERVER}`,
       cwd: "..",
-      env: { TIZZAI_FAKE_SESSION: "web/tests/fake/session.yaml", LOGURU_LEVEL: "WARNING" },
+      env: {
+        TIZZAI_FAKE_SESSION: "web/tests/fake/session.yaml",
+        TIZZAI_PAIRING_OPEN: "1",
+        TIZZAI_STATE_DIR: STATE_DIR,
+        LOGURU_LEVEL: "WARNING",
+      },
       url: `http://localhost:${SERVER}/api/board/health`,
       reuseExistingServer: false,
     },

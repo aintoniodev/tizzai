@@ -1,4 +1,5 @@
-import { expect, test } from "@playwright/test";
+import { expect, type Page, test } from "@playwright/test";
+import { closePaired, pairOpen } from "./helpers";
 
 // At the recap the server sends a fit-board operation (server/tests/test_check_questions.py):
 // the view moves so that everything drawn fits on the screen.
@@ -15,7 +16,7 @@ const ops = [
 type Box = { id: string; left: number; top: number; right: number; bottom: number };
 
 /** Each element's box on screen, in CSS pixels, and the screen's size. */
-async function onScreen(page: import("@playwright/test").Page) {
+async function onScreen(page: Page) {
   return page.evaluate(() => {
     const api = window.__tizzai!.api;
     const { scrollX, scrollY, zoom, width, height } = api.getAppState();
@@ -36,14 +37,18 @@ function outside(boxes: Box[], width: number, height: number) {
     .map((b) => b.id);
 }
 
-test.beforeEach(async ({ page, request }) => {
+let page: Page;
+
+test.beforeEach(async ({ browser, request }) => {
   // An empty session; the board has heard from the server before the test sends it operations.
   expect((await request.post("/api/test/reset")).ok()).toBe(true);
-  await page.goto("/");
+  page = await pairOpen(browser, request);
   await expect(page.getByTestId("voice")).toHaveText("Nadie tiene la voz");
 });
 
-test("the recap moves the view so that the whole board fits on screen", async ({ page }) => {
+test.afterEach(closePaired);
+
+test("the recap moves the view so that the whole board fits on screen", async () => {
   await page.evaluate((all) => all.slice(0, -1).forEach((op) => window.__tizzai!.receive(op)), ops);
   // Each shape is drawn stroke by stroke before it is committed to the board.
   await page.waitForFunction(() => window.__tizzai!.idle());

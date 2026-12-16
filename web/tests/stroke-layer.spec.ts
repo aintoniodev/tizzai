@@ -1,4 +1,5 @@
 import { expect, type Page, test } from "@playwright/test";
+import { closePaired, pairOpen } from "./helpers";
 
 // The stroke layer (ADR-0002): each tutor shape is drawn stroke by stroke before
 // it becomes an Excalidraw element, and signals mark what the tutor talks about.
@@ -17,16 +18,17 @@ const juez = {
   shape: { id: "juez", kind: "ellipse", label: "Juez", x: 460, y: 160 },
 };
 
-test.beforeEach(async ({ request }) => {
+let page: Page;
+
+test.beforeEach(async ({ browser, request }) => {
   // An empty session on the session server, so its snapshot does not undo what the tests send.
   expect((await request.post("/api/test/reset")).ok()).toBe(true);
-});
-
-async function open(page: Page) {
-  await page.goto("/");
+  page = await pairOpen(browser, request);
   // The board has heard the server's snapshot before the test sends it operations.
   await expect(page.getByTestId("voice")).toHaveText("Nadie tiene la voz");
-}
+});
+
+test.afterEach(closePaired);
 
 async function receive(page: Page, ...ops: object[]) {
   await page.evaluate((ops) => ops.forEach((op) => window.__tizzai!.receive(op)), ops);
@@ -40,8 +42,7 @@ async function settled(page: Page) {
   await page.waitForFunction(() => window.__tizzai!.idle());
 }
 
-test("a tutor shape is drawn stroke by stroke before it is committed as an element", async ({ page }) => {
-  await open(page);
+test("a tutor shape is drawn stroke by stroke before it is committed as an element", async () => {
 
   // Sample the board every frame from the moment the operation arrives.
   const samples = await page.evaluate(async (op) => {
@@ -78,8 +79,7 @@ test("a tutor shape is drawn stroke by stroke before it is committed as an eleme
   expect(last.layer, "the stroke layer lets go of the shape once it is committed").toBe(false);
 });
 
-test("shapes that arrive together are drawn one after the other", async ({ page }) => {
-  await open(page);
+test("shapes that arrive together are drawn one after the other", async () => {
   await receive(page, respuesta, juez);
 
   await expect.poll(() => elementIds(page)).toContain("respuesta");
@@ -102,8 +102,7 @@ async function signals(page: Page) {
   );
 }
 
-test("a signal marks a shape on the board until it is cleared", async ({ page }) => {
-  await open(page);
+test("a signal marks a shape on the board until it is cleared", async () => {
   await receive(page, respuesta, juez, op(3, { op: "signal", shape_id: "respuesta", mark: "circle" }));
   await settled(page);
 
@@ -127,8 +126,7 @@ test("a signal marks a shape on the board until it is cleared", async ({ page })
 // test that starts with juez numbers it 1.
 const juezFirst = { ...juez, seq: 1 };
 
-test("a pointer signal points at its shape", async ({ page }) => {
-  await open(page);
+test("a pointer signal points at its shape", async () => {
   await receive(page, juezFirst, op(2, { op: "signal", shape_id: "juez", mark: "pointer" }));
   await settled(page);
 
@@ -136,8 +134,7 @@ test("a pointer signal points at its shape", async ({ page }) => {
   await page.screenshot({ path: "test-results/signal-pointer.png" });
 });
 
-test("a crossed-out shape stays on the board with a red cross over it", async ({ page }) => {
-  await open(page);
+test("a crossed-out shape stays on the board with a red cross over it", async () => {
   await receive(page, juezFirst, op(2, { op: "cross-out", shape_id: "juez" }));
   await settled(page);
 
@@ -155,8 +152,7 @@ test("a crossed-out shape stays on the board with a red cross over it", async ({
   await page.screenshot({ path: "test-results/cross-out.png" });
 });
 
-test("connecting two shapes draws a labelled arrow bound to both", async ({ page }) => {
-  await open(page);
+test("connecting two shapes draws a labelled arrow bound to both", async () => {
   await receive(
     page,
     respuesta,
@@ -201,8 +197,7 @@ const far = op(2, {
   shape: { id: "lejos", kind: "rectangle", label: "Lejos", x: 3200, y: 2400 },
 });
 
-test("a shape drawn outside the visible area brings the view to it", async ({ page }) => {
-  await open(page);
+test("a shape drawn outside the visible area brings the view to it", async () => {
   await receive(page, respuesta, far);
 
   // The view moves before the stroke is drawn, so the learner watches it being drawn.
@@ -212,8 +207,7 @@ test("a shape drawn outside the visible area brings the view to it", async ({ pa
   expect(await inView(page, "lejos")).toBe(true);
 });
 
-test("moving the view brings a shape on the board back into view", async ({ page }) => {
-  await open(page);
+test("moving the view brings a shape on the board back into view", async () => {
   await receive(page, respuesta, far);
   await settled(page);
   expect(await inView(page, "respuesta")).toBe(false);
@@ -223,8 +217,7 @@ test("moving the view brings a shape on the board back into view", async ({ page
   expect(await inView(page, "respuesta")).toBe(true);
 });
 
-test("a signal stays on its shape when the learner scrolls the board", async ({ page }) => {
-  await open(page);
+test("a signal stays on its shape when the learner scrolls the board", async () => {
   await receive(page, respuesta, op(2, { op: "signal", shape_id: "respuesta", mark: "circle" }));
   await settled(page);
 
@@ -250,8 +243,7 @@ test("a signal stays on its shape when the learner scrolls the board", async ({ 
   expect(Math.abs(after.dy - before.dy)).toBeLessThan(1);
 });
 
-test("a snapshot rebuilds crosses, arrows and the current signal at once, without drawing them", async ({ page }) => {
-  await open(page);
+test("a snapshot rebuilds crosses, arrows and the current signal at once, without drawing them", async () => {
   const snapshot = {
     type: "board-snapshot",
     seq: 6,
@@ -293,8 +285,7 @@ test("a snapshot rebuilds crosses, arrows and the current signal at once, withou
   expect(await signals(page)).toEqual([]);
 });
 
-test("a snapshot whose signal was cleared shows no signal", async ({ page }) => {
-  await open(page);
+test("a snapshot whose signal was cleared shows no signal", async () => {
   await receive(page, respuesta, op(2, { op: "signal", shape_id: "respuesta", mark: "circle" }));
   await settled(page);
   expect(await signals(page)).toHaveLength(1);

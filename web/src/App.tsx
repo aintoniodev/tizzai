@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { CaptureUpdateAction, Excalidraw } from "@excalidraw/excalidraw";
 import type { ExcalidrawElement } from "@excalidraw/excalidraw/element/types";
 import type { ExcalidrawImperativeAPI } from "@excalidraw/excalidraw/types";
@@ -13,14 +13,16 @@ import {
   fromLearner,
   isBoardOp,
   isBoardSnapshot,
+  isCut,
   isSessionLesson,
-  isVoiceDevice,
+  isVoiceLease,
   lastSignal,
   opElements,
   signalElements,
 } from "./board";
-import { boardLink, deviceId, type LinkState } from "./boardLink";
-import { fetchLessons, type LessonEntry, lessonLabel, startLesson } from "./lessons";
+import { claimPairing, me, type DeviceInfo } from "./identity";
+import { fetchLessons, type LessonEntry, lessonLabel } from "./lessons";
+import { isAttached, liveLink, type LinkState } from "./liveLink";
 import { LEARNER_COLOR, LearnerMarks } from "./marks";
 import { StrokeLayer } from "./strokeLayer";
 import { voiceClient } from "./voice";
@@ -33,29 +35,244 @@ declare global {
       api: ExcalidrawImperativeAPI;
       /** True once every board operation received so far has been drawn. */
       idle: () => boolean;
-      /** Drops the board connection as a network failure would, for `ms`. */
+      /** Drops the live connection as a network failure would, for `ms`. */
       dropBoard: (ms: number) => void;
       /** Whether this device's microphone is live. */
       micLive: () => boolean;
+      /** The paired device id. */
+      readonly device: string;
+      /** The measured offset from the client monotonic clock to the server protocol clock. */
+      readonly clockOffset: number;
+      /** Whether at least one clock-pong has fixed the offset. */
+      readonly clockSettled: boolean;
+      /** The server's protocol clock now, in seconds. */
+      serverTime: () => number;
     };
   }
 }
 
+function messageOf(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+function pairTokenFrom(raw: string): string {
+  const value = raw.trim();
+  if (!value) return "";
+  try {
+    if (value.includes("pair=") || /^[a-z]+:\/\//i.test(value) || value.startsWith("/") || value.startsWith("?")) {
+      const url = new URL(value, location.origin);
+      const token = url.searchParams.get("pair");
+      if (token) return token;
+    }
+  } catch {
+    // Not a URL; treat the text as the token itself.
+  }
+  return value.replace(/^\?pair=/, "");
+}
+
+function removePairParam() {
+  const url = new URL(location.href);
+  if (!url.searchParams.has("pair")) return;
+  url.searchParams.delete("pair");
+  history.replaceState(null, "", `${url.pathname}${url.search}${url.hash}`);
+}
+
+// React StrictMode runs mount effects twice in development; a one-time pairing
+// token must only be claimed once, so the same URL token shares one request.
+const autoClaims = new Map<string, Promise<DeviceInfo>>();
+function claimFromLink(token: string): Promise<DeviceInfo> {
+  let claim = autoClaims.get(token);
+  if (!claim) {
+    claim = claimPairing(token);
+    autoClaims.set(token, claim);
+  }
+  return claim;
+}
+
 export function App() {
-  const device = useMemo(deviceId, []);
+  const [paired, setPaired] = useState<DeviceInfo | null>(null);
+  const [checking, setChecking] = useState(true);
+  const [pairError, setPairError] = useState<string | null>(null);
+  const [pairCode, setPairCode] = useState("");
+  const [submitting, setSubmitting] = useState(false);
+
+  useEffect(() => {
+    let cancelled = false;
+    const boot = async () => {
+      const token = new URLSearchParams(location.search).get("pair");
+      if (token) {
+        try {
+          const info = await claimFromLink(token);
+          if (cancelled) return;
+          removePairParam();
+          setPaired(info);
+        } catch (error) {
+          if (cancelled) return;
+          removePairParam();
+          setPairError(`No se pudo emparejar: ${messageOf(error)}`);
+          setPairCode(token);
+        } finally {
+          if (!cancelled) setChecking(false);
+        }
+        return;
+      }
+      try {
+        const info = await me();
+        if (!cancelled) setPaired(info);
+      } catch (error) {
+        if (!cancelled) setPairError(`No se pudo comprobar el dispositivo: ${messageOf(error)}`);
+      } finally {
+        if (!cancelled) setChecking(false);
+      }
+    };
+    void boot();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const connect = async (raw: string) => {
+    const token = pairTokenFrom(raw);
+    if (!token) {
+      setPairError("Escribe el código de emparejamiento.");
+      return;
+    }
+    setSubmitting(true);
+    setPairError(null);
+    try {
+      const info = await claimPairing(token);
+      setPaired(info);
+      setPairCode("");
+    } catch (error) {
+      setPairError(`No se pudo emparejar: ${messageOf(error)}`);
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const onUnauthorized = useCallback(() => {
+    setPaired(null);
+    setPairError("Este dispositivo ya no está emparejado. Vuelve a emparejarlo.");
+  }, []);
+
+  if (checking) {
+    return (
+      <main
+        style={{
+          height: "100%",
+          display: "grid",
+          placeItems: "center",
+          fontFamily: "system-ui",
+          color: "#1e1e1e",
+        }}
+      >
+        <p>Comprobando el dispositivo…</p>
+      </main>
+    );
+  }
+
+  if (!paired) {
+    return (
+      <main
+        data-testid="pairing"
+        style={{
+          height: "100%",
+          display: "grid",
+          placeItems: "center",
+          background: "#f8f9fa",
+          fontFamily: "system-ui",
+          color: "#1e1e1e",
+          padding: 24,
+          boxSizing: "border-box",
+        }}
+      >
+        <form
+          onSubmit={(event) => {
+            event.preventDefault();
+            void connect(pairCode);
+          }}
+          style={{
+            width: "100%",
+            maxWidth: 420,
+            background: "#ffffff",
+            border: "1px solid #dee2e6",
+            borderRadius: 12,
+            padding: 28,
+            boxShadow: "0 2px 12px rgba(0, 0, 0, 0.06)",
+            display: "flex",
+            flexDirection: "column",
+            gap: 12,
+          }}
+        >
+          <h1 style={{ margin: 0, fontSize: 24 }}>Empareja este dispositivo</h1>
+          <p style={{ margin: 0, lineHeight: 1.45 }}>
+            Abre el enlace de emparejamiento o escribe el código que te ha dado el servidor.
+          </p>
+          <label htmlFor="pair-code" style={{ fontSize: 14, fontWeight: 600 }}>
+            Código de emparejamiento
+          </label>
+          <input
+            id="pair-code"
+            data-testid="pair-code"
+            value={pairCode}
+            onChange={(event) => setPairCode(event.target.value)}
+            placeholder="Código o enlace"
+            autoComplete="off"
+            autoFocus
+            style={{
+              padding: "10px 12px",
+              fontSize: 16,
+              border: "1px solid #adb5bd",
+              borderRadius: 6,
+            }}
+          />
+          {pairError && (
+            <p role="alert" data-testid="pair-error" style={{ margin: 0, color: "#c92a2a" }}>
+              {pairError}
+            </p>
+          )}
+          <button
+            type="submit"
+            data-testid="pair-submit"
+            disabled={submitting}
+            style={{
+              padding: "10px 16px",
+              fontSize: 16,
+              fontWeight: 600,
+              color: "#ffffff",
+              background: submitting ? "#868e96" : "#1971c2",
+              border: "none",
+              borderRadius: 6,
+              cursor: submitting ? "default" : "pointer",
+            }}
+          >
+            {submitting ? "Emparejando…" : "Emparejar"}
+          </button>
+        </form>
+      </main>
+    );
+  }
+
+  return <Board paired={paired} onUnauthorized={onUnauthorized} />;
+}
+
+function Board({ paired, onUnauthorized }: { paired: DeviceInfo; onUnauthorized: () => void }) {
   const [api, setApi] = useState<ExcalidrawImperativeAPI | null>(null);
   const [status, setStatus] = useState("idle");
   const [lessons, setLessons] = useState<LessonEntry[]>([]);
   const [lesson, setLesson] = useState("");
   const [linkState, setLinkState] = useState<LinkState>("conectando");
-  const [voiceDevice, setVoiceDevice] = useState<string | null | undefined>(undefined); // undefined: not heard yet
+  const [device, setDevice] = useState(paired.device_id);
+  const [voiceHolder, setVoiceHolder] = useState<string | null | undefined>(undefined); // undefined: not heard yet
   // Why the board is frozen: the learner interrupted the tutor, or paused the lesson.
   const [frozen, setFrozen] = useState<FreezeReason | null>(null);
   const lastFreeze = useRef(0); // the seq of the last freeze taken
   const [running, setRunning] = useState<string | null>(null); // the lesson the session gives
   const [asking, setAsking] = useState(false); // whether to end the running session for another lesson
   const client = useRef<PipecatClient | null>(null);
-  const link = useRef<ReturnType<typeof boardLink> | null>(null);
+  const link = useRef<ReturnType<typeof liveLink> | null>(null);
+  const deviceRef = useRef(device);
+  deviceRef.current = device;
   const sequence = useRef(new BoardSequence());
   const marks = useRef(new LearnerMarks());
   const early = useRef<unknown[]>([]); // messages that came before the board was ready
@@ -67,10 +284,15 @@ export function App() {
   const queue = useRef<Promise<void>>(Promise.resolve());
   const queued = useRef(0);
   const generation = useRef(0);
+  // Live operations wait for their `present_at` on the shared clock; snapshots
+  // cancel these pending timers and apply at once.
+  const pendingPresent = useRef(new Set<() => void>());
+  const lastPresentAt = useRef(0);
 
   const releaseVoice = useCallback(async () => {
     const voice = client.current;
     client.current = null;
+    link.current?.send({ type: "release-voice" });
     voice?.tracks().local.audio?.stop();
     await voice?.disconnect();
   }, []);
@@ -100,19 +322,57 @@ export function App() {
           lastFreeze.current = op.seq;
           strokes.freeze();
           setFrozen(op.reason);
-        } else if (op.op === "unfreeze") {
-          enqueue(() => {
-            if (op.seq < lastFreeze.current) return;
-            strokes.unfreeze();
-            setFrozen(null);
-          });
-        } else {
-          enqueue(() => draw(api, strokes, marks.current, op));
+          return;
         }
+        const perform = () => {
+          if (op.op === "unfreeze") {
+            enqueue(() => {
+              if (op.seq < lastFreeze.current) return;
+              strokes.unfreeze();
+              setFrozen(null);
+            });
+          } else {
+            enqueue(() => draw(api, strokes, marks.current, op));
+          }
+        };
+        const clock = link.current?.clock;
+        if (!clock) {
+          perform();
+          return;
+        }
+        const now = clock.now();
+        const requested = typeof op.present_at === "number" ? op.present_at : now;
+        const at = Math.max(requested, lastPresentAt.current);
+        lastPresentAt.current = at;
+        if (at <= now) {
+          perform();
+          return;
+        }
+        const mine = generation.current;
+        let fired = false;
+        let cancel: (() => void) | null = null;
+        const stop = () => {
+          if (cancel) {
+            cancel();
+            cancel = null;
+          }
+          pendingPresent.current.delete(stop);
+        };
+        cancel = clock.scheduleAt(at, () => {
+          fired = true;
+          pendingPresent.current.delete(stop);
+          cancel = null;
+          if (mine !== generation.current) return;
+          perform();
+        });
+        if (!fired) pendingPresent.current.add(stop);
       };
       if (isBoardSnapshot(message)) {
         // The server's board replaces ours, at once; what the learner has not sent yet stays.
         generation.current += 1;
+        for (const stop of [...pendingPresent.current]) stop();
+        pendingPresent.current.clear();
+        lastPresentAt.current = 0;
         strokes.finish();
         const ops = sequence.current.reset(message);
         const replayed = ops.filter((op) => op.seq <= message.seq);
@@ -125,33 +385,61 @@ export function App() {
         for (const op of ops.filter((op) => op.seq > message.seq)) take(op);
       } else if (isBoardOp(message)) {
         for (const op of sequence.current.receive(message)) take(op);
-      } else if (isVoiceDevice(message)) {
-        setVoiceDevice(message.device);
+      } else if (isCut(message)) {
+        // The freeze inside a cut keeps its board sequence and applies at once.
+        const freeze: BoardOp = {
+          ...message.freeze,
+          type: "board-op",
+          session: message.freeze.session ?? message.session ?? undefined,
+          reason: message.freeze.reason ?? message.reason,
+        };
+        for (const op of sequence.current.receive(freeze)) take(op);
+      } else if (isVoiceLease(message)) {
+        const holder = message.lease.holder;
+        setVoiceHolder(holder);
         // The voice moved to another device: let go of the microphone and speaker.
         // Not on "nobody": that can be the end of the previous session, arriving on
-        // the board link after this device has started the new one.
-        if (message.device && message.device !== device && client.current) void releaseVoice();
+        // the live link after this device has started the new one.
+        if (holder && holder !== deviceRef.current && client.current) void releaseVoice();
+      } else if (isAttached(message)) {
+        deviceRef.current = message.device;
+        setDevice(message.device);
       } else if (isSessionLesson(message)) {
         // Every device's picker shows the lesson being given.
         setRunning(message.lesson);
         if (message.lesson) setLesson(message.lesson);
       }
     },
-    [api, device, enqueue, releaseVoice],
+    [api, enqueue, releaseVoice],
   );
 
   const receiveRef = useRef(receive);
   receiveRef.current = receive;
+  const onUnauthorizedRef = useRef(onUnauthorized);
+  onUnauthorizedRef.current = onUnauthorized;
 
   useEffect(() => {
-    const board = boardLink({
-      device,
+    const live = liveLink({
       onMessage: (message) => receiveRef.current(message),
       onState: setLinkState,
+      onUnauthorized: () => onUnauthorizedRef.current(),
     });
-    link.current = board;
-    return () => board.close();
-  }, [device]);
+    link.current = live;
+    return () => {
+      const voice = client.current;
+      client.current = null;
+      if (voice) {
+        live.send({ type: "release-voice" });
+        voice.tracks().local.audio?.stop();
+        void voice.disconnect();
+      }
+      live.close();
+      if (link.current === live) link.current = null;
+      generation.current += 1;
+      for (const stop of [...pendingPresent.current]) stop();
+      pendingPresent.current.clear();
+    };
+  }, []);
 
   useEffect(() => {
     if (!api || !svg.current) return;
@@ -176,12 +464,26 @@ export function App() {
   useEffect(() => {
     if (!api || !layer.current) return;
     for (const message of early.current.splice(0)) receive(message);
-    window.__tizzai = {
+    const hooks: NonNullable<Window["__tizzai"]> = {
       receive,
       api,
-      idle: () => queued.current === 0,
+      idle: () => queued.current === 0 && pendingPresent.current.size === 0,
       dropBoard: (ms) => link.current?.drop(ms),
       micLive: () => client.current?.tracks().local.audio?.readyState === "live",
+      get device() {
+        return deviceRef.current;
+      },
+      get clockOffset() {
+        return link.current?.clock.offset ?? 0;
+      },
+      get clockSettled() {
+        return link.current?.clock.settled ?? false;
+      },
+      serverTime: () => link.current?.serverTime() ?? performance.now() / 1000,
+    };
+    window.__tizzai = hooks;
+    return () => {
+      if (window.__tizzai === hooks) delete window.__tizzai;
     };
   }, [api, receive]);
 
@@ -196,7 +498,11 @@ export function App() {
 
   const takeVoice = async () => {
     // Starting from a click lets the browser play the tutor's voice.
-    client.current = voiceClient({ device, onServerMessage: receive, onStatus: setStatus });
+    client.current = voiceClient({
+      device: deviceRef.current,
+      onServerMessage: (message) => receiveRef.current(message),
+      onStatus: setStatus,
+    });
     setStatus("connecting");
     try {
       await client.current.connect();
@@ -206,14 +512,19 @@ export function App() {
   };
 
   const start = async (confirm = false) => {
+    const live = link.current;
+    if (!live) {
+      setStatus("error: no hay conexión con el servidor");
+      return;
+    }
     try {
-      const answer = await startLesson(lesson, confirm);
-      if ("running" in answer) {
-        setAsking(true);
-        return;
-      }
-      if ("problems" in answer) {
-        setStatus(`error: ${answer.problems.join("; ")}`);
+      const answer = await live.startLesson(lesson, confirm);
+      if (!answer.started) {
+        if ("running" in answer) {
+          setAsking(true);
+        } else {
+          setStatus(`error: ${answer.problems.join("; ")}`);
+        }
         return;
       }
     } catch (error) {
@@ -237,11 +548,11 @@ export function App() {
   };
 
   const voice =
-    voiceDevice === undefined
+    voiceHolder === undefined
       ? ""
-      : voiceDevice === device
+      : voiceHolder === device
         ? "Tienes la voz"
-        : voiceDevice
+        : voiceHolder
           ? "La voz está en otro dispositivo"
           : "Nadie tiene la voz";
 
@@ -276,7 +587,7 @@ export function App() {
         <span data-testid="frozen" data-reason={frozen ?? ""}>
           {frozen === "pause" ? "En pausa" : frozen === "interruption" ? "Te escucho" : ""}
         </span>
-        {(voiceDevice || frozen === "pause") && (
+        {(voiceHolder || frozen === "pause") && (
           <button onClick={pause} data-testid="pause">
             {frozen === "pause" ? "Seguir" : "Pausa"}
           </button>
@@ -291,9 +602,9 @@ export function App() {
             ))}
           </select>
         </label>
-        {voiceDevice === device && lesson === running ? (
+        {voiceHolder === device && lesson === running ? (
           <button onClick={releaseVoice}>Terminar</button>
-        ) : voiceDevice && lesson === running ? (
+        ) : voiceHolder && lesson === running ? (
           <button onClick={takeVoice} data-testid="take-voice">
             Usar este dispositivo para la voz
           </button>

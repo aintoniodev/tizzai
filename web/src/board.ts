@@ -104,7 +104,7 @@ export interface Unfreeze {
   op: "unfreeze";
 }
 
-/** Every operation names the session it belongs to (tests may leave it out). */
+/** Every operation names the session it belongs to (tests may leave it out). Live operations carry `present_at` (server protocol seconds). */
 export type BoardOp = (
   | AddShape
   | Signal
@@ -117,7 +117,7 @@ export type BoardOp = (
   | AnnotationRemoved
   | Freeze
   | Unfreeze
-) & { session?: string };
+) & { session?: string; present_at?: number };
 
 /** The board so far: its operations in order. Applying them rebuilds the board. */
 export interface BoardSnapshot {
@@ -128,10 +128,26 @@ export interface BoardSnapshot {
   ops: BoardOp[];
 }
 
-/** Which device carries the microphone and speaker; null when none does. */
-export interface VoiceDevice {
-  type: "voice-device";
-  device: string | null;
+/** The voice lease: at most one device holds the voice, fenced by an epoch. */
+export interface VoiceLease {
+  holder: string | null;
+  epoch: number;
+  state: "idle" | "active";
+}
+
+export interface VoiceLeaseMessage {
+  type: "voice-lease";
+  lease: VoiceLease;
+}
+
+/** A cut: the board freezes at once; the embedded freeze keeps its board sequence. */
+export interface Cut {
+  type: "cut";
+  session?: string | null;
+  seq: number;
+  reason: FreezeReason;
+  at: number;
+  freeze: Freeze & { session?: string | null };
 }
 
 /** The lesson the session gives; null when no session runs. */
@@ -148,8 +164,20 @@ export function isBoardSnapshot(message: unknown): message is BoardSnapshot {
   return typeof message === "object" && message !== null && (message as { type?: unknown }).type === "board-snapshot";
 }
 
-export function isVoiceDevice(message: unknown): message is VoiceDevice {
-  return typeof message === "object" && message !== null && (message as { type?: unknown }).type === "voice-device";
+export function isVoiceLease(message: unknown): message is VoiceLeaseMessage {
+  if (typeof message !== "object" || message === null) return false;
+  const body = message as { type?: unknown; lease?: unknown };
+  if (body.type !== "voice-lease" || typeof body.lease !== "object" || body.lease === null) return false;
+  const lease = body.lease as { holder?: unknown };
+  return lease.holder === null || typeof lease.holder === "string";
+}
+
+export function isCut(message: unknown): message is Cut {
+  if (typeof message !== "object" || message === null) return false;
+  const body = message as { type?: unknown; freeze?: unknown };
+  if (body.type !== "cut" || typeof body.freeze !== "object" || body.freeze === null) return false;
+  const freeze = body.freeze as { op?: unknown; seq?: unknown };
+  return freeze.op === "freeze" && typeof freeze.seq === "number";
 }
 
 const SIZE: Record<ShapeKind, { width: number; height: number }> = {
