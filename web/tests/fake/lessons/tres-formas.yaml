@@ -31,5 +31,11 @@ segments:
     check_question: ¿Cuántas formas hay en la pizarra?
     hints:
       - Cuéntalas de izquierda a derecha.
+    another_way:
+      shapes:
+        - {id: d, kind: rectangle, label: D, x: 80, y: 400}
+      script:
+        - say: Esta es D.
+          names: d
 sources:
   - title: Prueba del tablero de Tizzai

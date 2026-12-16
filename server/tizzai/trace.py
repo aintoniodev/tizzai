@@ -15,7 +15,15 @@ started on the server's monotonic clock, and ``type``. Event types so far:
 - ``tool_refused``: ``name``, ``error``: a tool call the board could not take,
   such as a signal on a shape not drawn yet. No board operation follows it.
 - ``segment_started`` / ``segment_ended``: ``segment``. A segment starts when the
-  tutor goes to it and ends when it goes to another one, or when the session ends.
+  tutor goes to it and ends when it goes to another one, at the recap, or when the
+  session ends. Both carry ``learner_asked: true`` when the learner asked for the
+  move (to skip a segment or go back to an earlier one).
+- ``check_question``: ``segment``. The tutor is about to ask that segment's check question.
+- ``answer_missed``: ``segment``, ``misses`` (how many so far in this visit to the segment).
+- ``hint``: ``segment``, ``text``. The hint the server gave the tutor to say.
+- ``another_way``: ``segment``. The server told the tutor to explain the idea another
+  way, drawing the segment's another-way shapes.
+- ``recap_started``. Followed by the ``fit-board`` board operation.
 - ``learner_said``: ``text``.
 - ``interruption``.
 - ``voice_device``: ``device``, the device that now carries the microphone and

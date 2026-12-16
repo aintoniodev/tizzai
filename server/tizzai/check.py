@@ -5,7 +5,8 @@
     uv run tizzai-check --private-folder                    # where private lessons go
 
 A lesson passes when the session's checker finds no problem, it lists its sources, every
-shape is named by some sentence (or it would never be drawn), and no text holds straight
+shape, those of each segment's another way included, is named by some sentence (or it
+would never be drawn), and no text holds straight
 double quotes (they break the tutor's quoted steps; write « »).
 ``--private`` also refuses a file inside the repository (ADR-0004). The exit status is
 0 when every file passes and 1 otherwise.
@@ -46,15 +47,22 @@ def _authoring_problems(raw: dict) -> list[str]:
         problems.append(
             "the lesson's title or thread uses straight double quotes; write « » instead"
         )
-    named = {line["names"] for seg in raw["segments"] for line in seg["script"] if "names" in line}
+
+    def script(seg: dict) -> list[dict]:
+        return seg["script"] + seg["another_way"]["script"]
+
+    def shapes(seg: dict) -> list[dict]:
+        return seg["shapes"] + seg["another_way"]["shapes"]
+
+    named = {line["names"] for seg in raw["segments"] for line in script(seg) if "names" in line}
     for seg in raw["segments"]:
         texts = [seg["idea"], seg["check_question"], *seg["hints"]]
-        texts += [line["say"] for line in seg["script"]] + [s["label"] for s in seg["shapes"]]
+        texts += [line["say"] for line in script(seg)] + [s["label"] for s in shapes(seg)]
         if any('"' in text for text in texts):
             problems.append(f"segment {seg['id']!r} uses straight double quotes; write « » instead")
         problems += [
             f"shape {shape['id']!r} is never named, so the tutor never draws it"
-            for shape in seg["shapes"]
+            for shape in shapes(seg)
             if shape["id"] not in named
         ]
     return problems

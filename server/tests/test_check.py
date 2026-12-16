@@ -25,6 +25,12 @@ segments:
     check_question: Con tus palabras, ¿de dónde sale la respuesta?
     hints:
       - Mira el rectángulo.
+    another_way:
+      shapes:
+        - {id: modelo, kind: diamond, label: Modelo, x: 100, y: 400}
+      script:
+        - say: El modelo escribe la respuesta.
+          names: modelo
 sources:
   - title: Un libro de prueba
 """
@@ -122,6 +128,25 @@ def test_a_shape_no_sentence_names_fails_because_it_would_never_be_drawn(tmp_pat
 
 def test_straight_double_quotes_fail_because_they_break_the_tutors_steps(tmp_path, capsys):
     quoted = LESSON.replace("Empezamos por la respuesta.", 'Empezamos por la "respuesta".')
+    assert main([str(write(tmp_path, quoted))]) == 1
+    assert capsys.readouterr().out == (
+        "broken prueba:\n  - segment 'respuesta' uses straight double quotes; write « » instead\n"
+    )
+
+
+def test_a_shape_of_another_way_its_script_never_names_fails(tmp_path, capsys):
+    unnamed = LESSON.replace(
+        "        - say: El modelo escribe la respuesta.\n          names: modelo\n",
+        "        - say: El modelo escribe la respuesta.\n",
+    )
+    assert main([str(write(tmp_path, unnamed))]) == 1
+    assert capsys.readouterr().out == (
+        "broken prueba:\n  - shape 'modelo' is never named, so the tutor never draws it\n"
+    )
+
+
+def test_straight_double_quotes_in_another_way_fail(tmp_path, capsys):
+    quoted = LESSON.replace("El modelo escribe la respuesta.", 'El "modelo" escribe la respuesta.')
     assert main([str(write(tmp_path, quoted))]) == 1
     assert capsys.readouterr().out == (
         "broken prueba:\n  - segment 'respuesta' uses straight double quotes; write « » instead\n"

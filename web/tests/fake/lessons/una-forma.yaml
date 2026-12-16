@@ -17,5 +17,11 @@ segments:
     check_question: ¿Qué forma hay en la pizarra?
     hints:
       - Mira la elipse.
+    another_way:
+      shapes:
+        - {id: y, kind: rectangle, label: Y, x: 240, y: 400}
+      script:
+        - say: Esta es Y.
+          names: y
 sources:
   - title: Prueba del tablero de Tizzai

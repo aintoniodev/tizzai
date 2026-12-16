@@ -12,7 +12,7 @@ from pipecat.adapters.llm.schemas.function_schema import FunctionSchema
 from pipecat.adapters.llm.schemas.tools_schema import ToolsSchema
 
 from tizzai.board import SIGNAL_MARKS
-from tizzai.lesson import Lesson
+from tizzai.lesson import Lesson, Segment
 
 DRAW_SHAPE = "draw_shape"
 GO_TO_SEGMENT = "go_to_segment"
@@ -21,6 +21,9 @@ CLEAR_SIGNAL = "clear_signal"
 CROSS_OUT = "cross_out_shape"
 CONNECT_SHAPES = "connect_shapes"
 MOVE_VIEW = "move_view"
+ASK_CHECK_QUESTION = "ask_check_question"
+ANSWER_MISSED = "answer_missed"
+START_RECAP = "start_recap"
 
 # Every tool that changes the board.
 BOARD_TOOLS = (DRAW_SHAPE, SIGNAL_SHAPE, CLEAR_SIGNAL, CROSS_OUT, CONNECT_SHAPES, MOVE_VIEW)
@@ -41,10 +44,18 @@ def instructions(lesson: Lesson) -> str:
             if line.names:
                 steps.add(f'call {DRAW_SHAPE} with shape_id "{line.names}"')
             steps.add(f'say: "{line.say}"')
+        steps.add(f'call {ASK_CHECK_QUESTION} with segment_id "{segment.id}"')
         steps.add(f'ask: "{segment.check_question}"')
         steps.note("Then stop and wait for the learner's answer.")
-        hints = " / ".join(f'"{hint}"' for hint in segment.hints)
-        steps.note(f"If the answer misses the idea, give these hints, in order: {hints}")
+        steps.note(
+            f'If the answer misses the idea, call {ANSWER_MISSED} with segment_id "{segment.id}" '
+            "and do what it returns."
+        )
+    steps.heading("Recap: the whole board, and how the ideas tie together.")
+    steps.add(f"call {START_RECAP}")
+    for segment in lesson.segments:
+        steps.add(f'say: "{segment.idea}"')
+    steps.add(f'say: "{lesson.thread}"')
 
     shapes = "\n".join(
         f'- "{s.id}": {s.kind} labelled "{s.label}"' for seg in lesson.segments for s in seg.shapes
@@ -63,8 +74,15 @@ Rules:
   When an idea is rejected, call {CROSS_OUT} on its shape just before saying so.
   To go back to a shape out of view, call {MOVE_VIEW}.
 - Call {GO_TO_SEGMENT} as each segment begins.
+- If the learner asks to skip a segment, or to go back to an earlier one, call
+  {GO_TO_SEGMENT} with the segment to go to and learner_asked true, then give that
+  segment from its first step on, as written.
 - Ask each check question once, as written, then wait for the learner.
-- When the learner misses a check question, give a hint. Never give the answer.
+- You judge each answer to a check question, and only that. If it hits the idea, say
+  so in a few words and go on. If it misses the idea, call {ANSWER_MISSED} and do
+  exactly what it returns: a hint, or another way to explain the idea. Do this every
+  time an answer misses, also after a hint. Never correct the answer yourself and
+  never give the answer.
 - Say only what the lesson says. If you do not know something, say "{_DONT_KNOW[lesson.language]}".
 
 Lesson: {lesson.title}
@@ -85,7 +103,16 @@ When the learner is ready, start with step 1.
 
 
 def tools(lesson: Lesson) -> ToolsSchema:
-    shape_ids = [s.id for segment in lesson.segments for s in segment.shapes]
+    def segment_id(description: str) -> dict:
+        return {
+            "type": "string",
+            "enum": [segment.id for segment in lesson.segments],
+            "description": description,
+        }
+
+    shape_ids = [
+        s.id for segment in lesson.segments for s in segment.shapes + segment.another_way.shapes
+    ]
     draw = FunctionSchema(
         name=DRAW_SHAPE,
         description=(
@@ -104,17 +131,48 @@ def tools(lesson: Lesson) -> ToolsSchema:
     go_to_segment = FunctionSchema(
         name=GO_TO_SEGMENT,
         description=(
-            "Mark that the lesson moves to a segment. Call it as the segment begins. "
+            "Mark that the lesson moves to a segment. Call it as the segment begins, "
+            "and when the learner asks to skip a segment or go back to an earlier one. "
             "It returns at once; keep talking."
         ),
         properties={
-            "segment_id": {
-                "type": "string",
-                "enum": [segment.id for segment in lesson.segments],
-                "description": "The id of the segment that begins.",
-            }
+            "segment_id": segment_id("The id of the segment that begins."),
+            "learner_asked": {
+                "type": "boolean",
+                "description": (
+                    "True when the learner asked to skip a segment or go back to an earlier one."
+                ),
+            },
         },
         required=["segment_id"],
+    )
+    ask = FunctionSchema(
+        name=ASK_CHECK_QUESTION,
+        description=(
+            "Mark that you are about to ask a segment's check question. Call it just "
+            "before you ask it. It returns at once; ask the question right away."
+        ),
+        properties={"segment_id": segment_id("The id of the segment whose question you ask.")},
+        required=["segment_id"],
+    )
+    missed = FunctionSchema(
+        name=ANSWER_MISSED,
+        description=(
+            "Call it when the learner's answer to a check question misses the idea. "
+            "It returns what to do next: a hint to say, or steps that explain the idea "
+            "another way. Do them, then wait for the learner to try again."
+        ),
+        properties={"segment_id": segment_id("The id of the segment whose question was missed.")},
+        required=["segment_id"],
+    )
+    recap = FunctionSchema(
+        name=START_RECAP,
+        description=(
+            "Start the recap at the end of the lesson: the board zooms out to show "
+            "everything drawn. It returns at once; keep talking."
+        ),
+        properties={},
+        required=[],
     )
     signal = FunctionSchema(
         name=SIGNAL_SHAPE,
@@ -177,12 +235,66 @@ def tools(lesson: Lesson) -> ToolsSchema:
         required=["shape_id"],
     )
     return ToolsSchema(
-        standard_tools=[draw, signal, clear, cross_out, connect, move_view, go_to_segment]
+        standard_tools=[
+            draw,
+            signal,
+            clear,
+            cross_out,
+            connect,
+            move_view,
+            go_to_segment,
+            ask,
+            missed,
+            recap,
+        ]
     )
 
 
 def _shape_id(shape_ids: list[str], description: str) -> dict:
     return {"type": "string", "enum": shape_ids, "description": description}
+
+
+def hint(text: str) -> dict:
+    """What the tutor is told to do after a missed answer, with a hint to give."""
+    steps = _Steps()
+    steps.add(f'say: "{text}"')
+    return {
+        "next": (
+            "The answer misses the idea. Say this hint, and nothing else. Do not give "
+            "the answer and do not ask the check question again. Then stop and wait "
+            "for the learner to try again. If that answer misses too, do not repeat "
+            f"this hint and do not explain it yourself: call {ANSWER_MISSED} again, and "
+            "it gives you another way to explain the idea, with a new drawing."
+        ),
+        "steps": str(steps),
+    }
+
+
+def another_way(segment: Segment) -> dict:
+    """What the tutor is told after a second missed answer: explain the idea another way."""
+    steps = _Steps()
+    for line in segment.another_way.script:
+        if line.names:
+            steps.add(f'call {DRAW_SHAPE} with shape_id "{line.names}"')
+        steps.add(f'say: "{line.say}"')
+    return {
+        "next": (
+            "The learner missed again. Explain the idea another way: do these steps in "
+            "one go, drawing each shape just before the sentence that names it. Then "
+            "invite the learner to explain the idea once more, without asking the check "
+            "question again, and wait."
+        ),
+        "steps": str(steps),
+    }
+
+
+def no_more_hints() -> dict:
+    return {
+        "next": (
+            "There are no hints left. Do not give the answer. Tell the learner, in one "
+            "short sentence, that you will come back to it, and carry on with the next step."
+        )
+    }
 
 
 class _Steps:

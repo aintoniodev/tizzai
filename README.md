@@ -84,7 +84,9 @@ The model is Gemini 4 Live (`models/gemini-4-live`). To use Gemini 3.8 Live inst
 
 ## Lessons
 
-A lesson is one YAML file; its id is its file name. The format is described at the top of [`server/tizzai/lesson.py`](server/tizzai/lesson.py), and [`lessons/`](lessons/) holds the public ones. Every lesson is checked before a session gives it: each segment states one idea in one sentence, draws at least one shape, and has a check question and hints, and every shape it names is defined. The board lists broken lessons with their problems and will not start them.
+A lesson is one YAML file; its id is its file name. The format is described at the top of [`server/tizzai/lesson.py`](server/tizzai/lesson.py), and [`lessons/`](lessons/) holds the public ones. Every lesson is checked before a session gives it: each segment states one idea in one sentence, draws at least one shape, has a check question, hints, and another way to explain its idea with a new drawing, and every shape it names is defined. The board lists broken lessons with their problems and will not start them.
+
+In a session the tutor closes each segment with its check question. The server counts the missed answers: the first gets a hint, never the answer; the second gets the idea explained another way, with new shapes. Say so to skip a segment or go back to an earlier one. At the end, the recap zooms the board out to show everything and ties the ideas together.
 
 To prepare a lesson, ask Claude Code for one ("prepara una lección sobre …", with the topic and its sources): the project skill [`prepare-lesson`](.agents/skills/prepare-lesson/SKILL.md) writes it in our own words, lists its sources and checks it. To check a lesson by hand:
 

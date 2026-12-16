@@ -30,6 +30,7 @@ The file name is the lesson id: short, lowercase, ASCII, words joined by `-` (`v
 - `names`: on the sentence that talks about a shape, put that shape's id. The tutor draws the shape just before that sentence (and points at it on later mentions). Every shape must be named at least once, or it is never drawn. A sentence may name a shape of its own segment or of an earlier one.
 - `check_question`: asks the learner to **explain** the idea in their own words: «Con tus palabras, ¿…?», «Explícame…», «¿Por qué…?». Never a yes/no question, and never «¿cuánto es…?» recall.
 - `hints`: two, from gentle to strong. Each points the learner towards the idea without saying it. A hint that contains the answer is not a hint.
+- `another_way`: the same idea explained another way, with a new drawing, for a learner who missed the check question twice. Its own `shapes` (at least one, new ids, placed in free space, for example to the right of the main drawing) and its own `script`, where every one of its shapes is named. Use a different angle: an everyday analogy or a worked example with small numbers. It may explain the idea, but it must not read out the answer to the check question word for word.
 
 Write in **your own words**. Never copy a sentence from a source, nor follow one sentence by sentence; quote nothing in the lesson. Use « » for quotation marks, never `"`.
 
@@ -54,6 +55,12 @@ segments:
     hints:
       - Sin algo con lo que comparar, ¿cómo …?
       - Piensa en la persona como …
+    another_way:                           # after a second miss: the idea again, drawn anew
+      shapes:
+        - {id: examen, kind: rectangle, label: Examen corregido, x: 1100, y: 40}
+      script:
+        - say: Piensa en un examen que ya ha corregido un profesor.
+          names: examen
 sources:                                   # at least one; what the lesson is based on
   - title: Evals for AI Engineers
     author: Shreya Shankar y Hamel Husain   # optional
@@ -76,6 +83,7 @@ Then read the file once more against what the checker cannot see:
 - [ ] Each segment holds one idea, and each follows from the one before.
 - [ ] The tutor's sentences are short and sound spoken.
 - [ ] Each check question asks the learner to explain, and no hint gives the answer away.
+- [ ] Each another way explains the idea from a new angle, with a new drawing.
 - [ ] Every claim is backed by a listed source; nothing is copied.
 - [ ] A public lesson names no company and holds no internal data.
 

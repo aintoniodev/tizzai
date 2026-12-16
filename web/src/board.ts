@@ -66,7 +66,21 @@ export interface MoveView {
   shape_id: string;
 }
 
-export type BoardOp = AddShape | Signal | ClearSignal | CrossOut | Connect | MoveView;
+/** Move the view so that the whole board fits on screen (the recap). */
+export interface FitBoard {
+  type: "board-op";
+  seq: number;
+  op: "fit-board";
+}
+
+export type BoardOp =
+  | AddShape
+  | Signal
+  | ClearSignal
+  | CrossOut
+  | Connect
+  | MoveView
+  | FitBoard;
 
 /** The board so far: its operations in order. Applying them rebuilds the board. */
 export interface BoardSnapshot {

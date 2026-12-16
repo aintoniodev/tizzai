@@ -15,6 +15,8 @@ The other operations, with the fields they carry besides ``type`` and ``seq``:
 - ``connect``: ``arrow`` = ``{id: "<from>-><to>", from, to, label}``; ``label``
   may be null.
 - ``move-view``: ``shape_id``, the shape every device brings into view.
+- ``fit-board``: every device moves its view so that the whole board fits on
+  screen (the recap).
 
 Operations that name a shape need it on the board already; the server refuses
 the others (:class:`BoardError`). Later tickets add freeze and annotations.
@@ -122,6 +124,10 @@ class Board:
         """Bring a shape on the board into view on every device."""
         self._require_shape(shape_id)
         return self._append({"op": "move-view", "shape_id": shape_id})
+
+    def fit_board(self) -> dict:
+        """Move the view so that the whole board fits on screen."""
+        return self._append({"op": "fit-board"})
 
     def _require_shape(self, shape_id: str) -> None:
         if shape_id not in self.shapes:

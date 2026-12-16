@@ -291,6 +291,9 @@ async function draw(api: ExcalidrawImperativeAPI, strokes: StrokeLayer, op: Boar
       if (shape) await moveView(api, [shape]);
       return;
     }
+    case "fit-board":
+      await fitBoard(api);
+      return;
   }
 }
 
@@ -321,5 +324,16 @@ async function bringIntoView(api: ExcalidrawImperativeAPI, elements: readonly Ex
 
 async function moveView(api: ExcalidrawImperativeAPI, elements: readonly ExcalidrawElement[]) {
   api.scrollToContent([...elements], { animate: true, duration: MOVE_MS });
+  await new Promise((done) => setTimeout(done, MOVE_MS + 50));
+}
+
+/** The recap: move the view so that the whole board fits on screen, with a margin. */
+async function fitBoard(api: ExcalidrawImperativeAPI) {
+  api.scrollToContent([...api.getSceneElements()], {
+    fitToViewport: true,
+    viewportZoomFactor: 0.9,
+    animate: true,
+    duration: MOVE_MS,
+  });
   await new Promise((done) => setTimeout(done, MOVE_MS + 50));
 }
