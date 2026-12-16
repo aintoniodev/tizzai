@@ -53,7 +53,7 @@ from tizzai.lesson import (
 )
 from tizzai.markup import MarkupFilter, written_calls
 from tizzai.quotes import quote_problems
-from tizzai.trace import Trace, TraceObserver
+from tizzai.trace import Trace, TraceObserver, TutorSentences
 
 _PAUSE_TOOLS = (tutor.PAUSE_LESSON, tutor.RESUME_LESSON)
 
@@ -666,13 +666,17 @@ class SpeechGate(FrameProcessor):
     tutor off because the learner spoke, the board freezes; when the tutor
     starts answering, once the learner has finished, it unfreezes. It takes the
     board's pause and resume buttons, and keeps the tutor silent while paused.
-    """
 
-    lets_speech_out = True  # the trace takes the tutor's words from here
+    It writes the words it lets out to the speaker into the trace, with the
+    interruptions that cut them, as it passes them. A trace observer would take
+    them a little later, from a queue, and under load behind what the gate
+    writes as it happens: the board freezing after a sentence that ends later.
+    """
 
     def __init__(self, session: Session) -> None:
         super().__init__()
         self._session = session
+        self._sentences = TutorSentences(session.trace)
 
     async def process_frame(self, frame: Frame, direction: FrameDirection) -> None:
         await super().process_frame(frame, direction)
@@ -683,6 +687,7 @@ class SpeechGate(FrameProcessor):
         if isinstance(frame, PauseInterruptionFrame):
             pass
         elif isinstance(frame, InterruptionFrame):
+            self._cut("learner")
             await self.push_frame(frame, direction)  # the voice stops first
             if session.paused:
                 return
@@ -703,16 +708,24 @@ class SpeechGate(FrameProcessor):
                 return
             if isinstance(frame, TTSTextFrame):
                 session.tutor_said(frame.text)
+                self._sentences.add(frame.text, joined=frame.includes_inter_frame_spaces)
             await self._send(session.tutor_answers())
         elif isinstance(frame, (TTSStoppedFrame, LLMFullResponseEndFrame)):
+            self._sentences.end()
             # A pause by voice silences the tutor once its okay is said.
             session.muted = session.paused
         await self.push_frame(frame, direction)
+
+    def _cut(self, cause: str) -> None:
+        """The tutor was cut off: write the sentence it was saying, then the interruption."""
+        self._sentences.end()
+        self._session.trace.record("interruption", cause=cause)
 
     async def _button(self, button: str) -> None:
         session = self._session
         if button == PAUSE:
             if ops := session.pause("button"):
+                self._cut("pause")
                 await self.broadcast_frame(PauseInterruptionFrame)
                 await self._send(ops)
                 await session.tell_tutor(tutor.PAUSED_NOTE)
