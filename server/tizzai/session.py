@@ -19,6 +19,7 @@ from pipecat.frames.frames import (
     LLMFullResponseEndFrame,
     LLMMessagesAppendFrame,
     LLMRunFrame,
+    LLMTextFrame,
     TTSAudioRawFrame,
     TTSStoppedFrame,
     TTSTextFrame,
@@ -49,6 +50,7 @@ from tizzai.lesson import (
     load_lesson,
     read_lesson_file,
 )
+from tizzai.markup import MarkupFilter, written_calls
 from tizzai.quotes import quote_problems
 from tizzai.trace import Trace, TraceObserver
 
@@ -108,6 +110,8 @@ class Session:
         # The learner's latest annotation, as the tutor was told it (for anchored answers).
         self.latest_annotation: str | None = None
         self._latest_annotation_id: str | None = None
+        # Shapes drawn from a draw call the tutor wrote as text, until it also calls the tool.
+        self._drawn_from_markup: set[str] = set()
 
     @property
     def trace_path(self) -> Path:
@@ -156,7 +160,15 @@ class Session:
                 user_turn_strategies=ExternalUserTurnStrategies(enable_interruptions=False),
             ),
         )
-        processors = [transport_in, user, s2s, SpeechGate(self), transport_out, assistant]
+        processors = [
+            transport_in,
+            user,
+            s2s,
+            ModelMarkup(self),
+            SpeechGate(self),
+            transport_out,
+            assistant,
+        ]
         return Pipeline([p for p in processors if p is not None])
 
     async def start(self, worker: PipelineWorker) -> None:
@@ -321,6 +333,34 @@ class Session:
             note += " If you had already finished the segment, wait for the learner."
         return note
 
+    def model_markup(self, markup: str) -> list[dict]:
+        """The tutor wrote ``markup`` into its speech: record it, and apply a safe written call.
+
+        Only calls that cannot apply twice are applied: drawing a shape not on the
+        board yet, and going to a segment the tutor is not in. If the tutor also
+        calls the tool for a shape drawn this way, that call draws nothing.
+        Returns the board operations made.
+        """
+        ops: list[dict] = []
+        recovered = []
+        for name, arguments in written_calls(markup):
+            if name == tutor.DRAW_SHAPE and not self.paused:
+                shape = self.lesson.shape(str(arguments.get("shape_id")))
+                if shape is None or shape.id in self.board.shapes:
+                    continue
+                self._drawn_from_markup.add(shape.id)
+                ops += self.tutor_answers() + [self._traced(self.board.add_shape(shape))]
+            elif name == tutor.GO_TO_SEGMENT and arguments.get("learner_asked") is not True:
+                segment_id = str(arguments.get("segment_id"))
+                current = self.current_segment.id if self.current_segment else None
+                if segment_id == current or not self.go_to_segment(segment_id):
+                    continue
+            else:
+                continue
+            recovered.append({"name": name, "arguments": arguments})
+        self.trace.record("model_markup", text=markup, recovered=recovered)
+        return ops
+
     def apply_tool_call(self, call: FunctionCallFromLLM) -> list[dict]:
         """Apply a tutor tool call to the session; return the board operations it made."""
         arguments = dict(call.arguments)
@@ -355,6 +395,13 @@ class Session:
                 return ops + self.pause("voice")
             return ops + self.resume("voice")
         if call.function_name not in tutor.BOARD_TOOLS:
+            return ops
+        if call.function_name == tutor.DRAW_SHAPE and arguments.get("shape_id") in (
+            self._drawn_from_markup
+        ):
+            # Already drawn when the tutor wrote this call out as text.
+            self._drawn_from_markup.discard(arguments["shape_id"])
+            self._results[call.tool_call_id] = {"ok": True}
             return ops
         if self.paused:
             error = f"the lesson is paused; call {tutor.RESUME_LESSON} first"
@@ -495,6 +542,61 @@ class BoardRelay(BaseLLMExtension):
             for op in self._session.apply_tool_call(call):
                 await self.push_frame(RTVIServerMessageFrame(data=op))
         return function_calls
+
+
+class ModelMarkup(FrameProcessor):
+    """Takes the markup the model writes out of its speech, before anything reads it.
+
+    Sits right after the speech-to-speech service, so the trace, the devices and the
+    tutor's own context get the words without the markup. Each run of markup goes
+    to :meth:`Session.model_markup`, which records it and may apply a written call.
+    """
+
+    def __init__(self, session: Session) -> None:
+        super().__init__()
+        self._session = session
+        self._speech = MarkupFilter()
+        self._text = MarkupFilter()  # the same words, as text frames for RTVI
+
+    async def process_frame(self, frame: Frame, direction: FrameDirection) -> None:
+        await super().process_frame(frame, direction)
+        if direction == FrameDirection.DOWNSTREAM:
+            if isinstance(frame, TTSTextFrame):
+                if not await self._filter(frame, self._speech.feed(frame.text), record=True):
+                    return
+            elif isinstance(frame, LLMTextFrame):
+                if not await self._filter(frame, self._text.feed(frame.text), record=False):
+                    return
+            elif isinstance(frame, (TTSStoppedFrame, LLMFullResponseEndFrame, InterruptionFrame)):
+                await self._flush()
+        await self.push_frame(frame, direction)
+
+    async def _filter(self, frame: TTSTextFrame | LLMTextFrame, out, *, record: bool) -> bool:
+        """Put the filtered text in the frame; whether there is any text left to push."""
+        if record:
+            for markup in out.markup:
+                for op in self._session.model_markup(markup):
+                    await self.push_frame(RTVIServerMessageFrame(data=op))
+        frame.text = out.text
+        return bool(out.text)
+
+    async def _flush(self) -> None:
+        """The turn ended or was cut: let the held text go, as frames of its own."""
+        for markup, frame_type, record in (
+            (self._text, LLMTextFrame, False),
+            (self._speech, TTSTextFrame, True),
+        ):
+            out = markup.flush()
+            frame = (
+                LLMTextFrame(out.text)
+                if frame_type is LLMTextFrame
+                else TTSTextFrame(out.text, text_type="sentence")
+            )
+            frame.includes_inter_frame_spaces = True
+            if frame_type is LLMTextFrame:
+                frame.append_to_context = False
+            if await self._filter(frame, out, record=record):
+                await self.push_frame(frame)
 
 
 # The buttons a device presses, over the board WebSocket (or as RTVI client messages).

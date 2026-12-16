@@ -9,6 +9,11 @@ started on the server's monotonic clock, and ``type``. Event types so far:
   Written once the sentence is complete, so ``t`` is when it ended. These are the
   words that left the session for the speaker: speech silenced by a pause is not
   recorded. A sentence cut by an interruption is written, cut, when it is cut.
+- ``model_markup``: ``text``, ``recovered``. Markup the model wrote into its speech
+  instead of speaking, such as a tool call written as text or a stray ``<silent``
+  (:mod:`tizzai.markup`). It is taken out of ``tutor_sentence``. ``recovered`` lists
+  the written calls the session applied (``name``, ``arguments``): a draw of a shape
+  not yet on the board, or a move to another segment.
 - ``tutor_started_speaking`` / ``tutor_stopped_speaking``: tutor audio started or
   stopped playing out of the output transport. **Voice stopped** is the first
   ``tutor_stopped_speaking`` after the learner starts speaking; **answer started**

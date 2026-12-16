@@ -94,6 +94,15 @@ def late_shapes(trace: list[dict]) -> list[LateShape]:
     return found
 
 
+def model_markup(trace: list[dict]) -> list[dict]:
+    """The markup the model wrote into its speech, such as a tool call written as text.
+
+    Each is a sync risk: a call written as text draws nothing unless the session
+    could apply it (``recovered``), and the board then lags the words.
+    """
+    return [e for e in trace if e["type"] == "model_markup"]
+
+
 def _in_time_order(trace: list[dict]) -> list[dict]:
     # A sentence is written when it ends; place it at the time it started.
     def when(event: dict) -> float:

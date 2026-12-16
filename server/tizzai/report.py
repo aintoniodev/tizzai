@@ -30,10 +30,12 @@ from loguru import logger
 from tizzai.checks import (
     interruptions,
     late_shapes,
+    model_markup,
     one_check_question_per_segment,
     unsignalled_sentences,
 )
 from tizzai.config import REPO_ROOT
+from tizzai.markup import written_calls
 
 SESSIONS = REPO_ROOT / "sessions"
 
@@ -82,12 +84,26 @@ def _sync(trace: list[dict]) -> Item:
         f"«{x.sentence}» at {x.started_at:.2f} s names {', '.join(x.shapes)} with no signal"
         for x in unsignalled
     ]
+    summary = f"{len(late)} of {drawn} shapes drawn late, {len(unsignalled)} sentences unsignalled"
+    # Markup is a sync risk; a call written out that the session could not apply is a miss.
+    markup = model_markup(trace)
+    lost = [m for m in markup if written_calls(m["text"]) and not m.get("recovered")]
+    if markup:
+        summary += f", {_plural(len(markup), 'piece')} of model markup, {len(lost)} "
+        summary += f"call{'s' * (len(lost) != 1)} written out and lost"
+        details += [f"{m['text']} at {m['t']:.2f} s{_applied(m)}" for m in markup]
     return Item(
         "Sync",
-        _status(not late and not unsignalled),
-        f"{len(late)} of {drawn} shapes drawn late, {len(unsignalled)} sentences unsignalled",
+        _status(not late and not unsignalled and not lost),
+        summary,
         tuple(details),
     )
+
+
+def _applied(markup: dict) -> str:
+    if markup.get("recovered"):
+        return ": applied"
+    return ": not applied" if written_calls(markup["text"]) else ""
 
 
 def _interruption_and_answer(trace: list[dict]) -> list[Item]:

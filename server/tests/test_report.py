@@ -93,6 +93,32 @@ SLOW = [
 ]
 
 
+def test_markup_the_model_wrote_counts_as_a_sync_risk(tmp_path, capsys):
+    shape = {"id": "juez", "kind": "ellipse", "label": "Juez", "x": 460, "y": 160}
+    drawn = "<signal:call>draw_shape{shape_id:juez}</signal:call>"
+    asked = "<signal:call>ask_check_question{segment_id:respuesta-y-juez}</signal:call>"
+    trace = write_trace(
+        tmp_path,
+        "20261216T100000000000Z-juez-en-dos-trazos",
+        [
+            {"t": 0.0, "type": "session_started", "lesson": "juez-en-dos-trazos"},
+            {"t": 0.1, "type": "segment_started", "segment": "respuesta-y-juez"},
+            {"t": 0.2, "type": "board_op", "op": {"op": "add-shape", "shape": shape}},
+            {"t": 0.2, "type": "model_markup", "text": drawn, "recovered": [{"name": "x"}]},
+            {"t": 0.3, "type": "model_markup", "text": asked, "recovered": []},
+            {"t": 0.4, "type": "model_markup", "text": "<silent", "recovered": []},
+            {"t": 0.5, "type": "session_ended"},
+        ],
+    )
+
+    lines = report_lines(capsys, "show", str(trace))
+
+    sync = line(lines, r"^\w+ +Sync")
+    assert re.search(r"^FAIL +Sync .*3 pieces of model markup, 1 call written out and lost", sync)
+    assert any(f"{asked} at 0.30 s: not applied" in x for x in lines)
+    assert any(f"{drawn} at 0.20 s: applied" in x for x in lines)
+
+
 def test_the_report_fails_items_that_miss_their_goal_and_shows_by_how_much(tmp_path, capsys):
     trace = write_trace(tmp_path, "20261216T090000000000Z-juez-en-dos-trazos", SLOW)
 
