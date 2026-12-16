@@ -331,3 +331,52 @@ def test_state_persists_devices_and_revocation_across_reopen(tmp_path):
     final = IdentityStore(state_dir)
     assert {d["id"] for d in final.devices()} == {device_id, second["device_id"]}
     assert all(isinstance(device, dict) for device in final.devices())
+
+
+def test_pairing_tokens_are_shared_across_instances_and_codes_work(tmp_path):
+    state_dir = tmp_path / "state"
+    server = IdentityStore(state_dir)
+    cli = IdentityStore(state_dir)
+    _, jwk = new_device_key()
+
+    pairing = cli.create_pairing(capabilities=["view", "voice"])
+    claimed = server.claim_pairing(pairing["token"], name="iPad", public_key_jwk=jwk)
+    assert claimed["capabilities"] == ["view", "voice"]
+    assert server.verify_token(claimed["token"]) is not None
+    with pytest.raises(IdentityError):
+        server.claim_pairing(pairing["token"], name="Again", public_key_jwk=jwk)
+
+    by_code = cli.create_pairing(capabilities=["view"])
+    _, phone_jwk = new_device_key()
+    phone = server.claim_pairing(by_code["code"], name="Phone", public_key_jwk=phone_jwk)
+    assert phone["capabilities"] == ["view"]
+    assert server.verify_token(phone["token"])["capabilities"] == ["view"]
+
+
+def test_repairing_an_existing_key_updates_capabilities_and_invalidates_old_tokens(tmp_path):
+    state_dir = tmp_path / "state"
+    store = IdentityStore(state_dir)
+    private_key, jwk = new_device_key()
+
+    first_pairing = store.create_pairing()
+    full = store.claim_pairing(first_pairing["token"], name="iPad", public_key_jwk=jwk)
+    old_token = full["token"]
+    assert set(store.verify_token(old_token)["capabilities"]) == set(CAPABILITIES)
+
+    limited_pairing = store.create_pairing(capabilities=["view"])
+    limited = store.claim_pairing(limited_pairing["token"], name="iPad", public_key_jwk=jwk)
+    assert limited["device_id"] == full["device_id"]
+    assert limited["capabilities"] == ["view"]
+    assert store.verify_token(old_token) is None
+    claims = store.verify_token(limited["token"])
+    assert claims is not None and claims["capabilities"] == ["view"]
+    # Signature proof still works for the same device key.
+    assert store.verify_signature(full["device_id"], b"nonce", sign_raw(private_key, b"nonce"))
+
+    assert store.revoke(full["device_id"]) is True
+    assert store.verify_token(limited["token"]) is None
+    third_pairing = store.create_pairing(capabilities=["view", "annotate"])
+    third = store.claim_pairing(third_pairing["token"], name="iPad", public_key_jwk=jwk)
+    assert third["device_id"] == full["device_id"]
+    assert store.verify_token(limited["token"]) is None
+    assert store.verify_token(third["token"])["capabilities"] == ["view", "annotate"]

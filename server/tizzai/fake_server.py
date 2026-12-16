@@ -51,7 +51,9 @@ def main() -> None:
         for lesson, lesson_replies in spec["replies"].items()
     }
     trace_dir = Path(tempfile.mkdtemp(prefix="tizzai-fake-sessions-"))
-    state_dir = Path(tempfile.mkdtemp(prefix="tizzai-fake-state-"))
+    state_dir = Path(
+        os.environ.get("TIZZAI_STATE_DIR") or tempfile.mkdtemp(prefix="tizzai-fake-state-")
+    )
     identity = IdentityStore(state_dir)
     os.environ["TIZZAI_PAIRING_OPEN"] = "1"
     played: dict[int, int] = {}  # replies played, by session

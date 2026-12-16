@@ -275,8 +275,10 @@ class SessionHost:
         if lease_changed:
             self._broadcast_voice_lease_only()
             self._broadcast(self._voice_message())
-        if self._session is not None:
-            self._session.end()
+        session, self._session = self._session, None
+        self._links.clear()
+        if session is not None:
+            session.end()
 
     def _set_voice_device(self, device: str | None) -> None:
         if device == self.voice_device:
@@ -476,13 +478,16 @@ def serve(
     identity: IdentityStore | None = None,
     open_pairing: bool = False,
 ) -> None:
-    """Run Pipecat's runner (WebRTC) with the board and live routes, until it stops."""
+    """Run Pipecat's runner (WebRTC) with the live routes, until the server stops.
+
+    The legacy board routes (add_board_routes) are not mounted here: every
+    production device uses the authenticated /api/live protocol.
+    """
     from pipecat.runner.run import app
     from pipecat.runner.run import main as run
 
     from tizzai.live.gateway import add_live_routes
 
-    add_board_routes(app, host)
     for router in routers:
         app.include_router(router)
     if identity is None:

@@ -34,5 +34,7 @@ The protocol is served through `/api/live` and pairing routes (`/api/pair/code`,
 - Pairing is required before a browser can open the board or take the voice. Local dev and the Playwright fake server have an explicit open-pairing mode; production uses the owner admin token from the state directory.
 - The trace files gain `seq` and `session` fields. Existing trace readers ignore unknown fields; trace checks still work.
 - The live wire differs from legacy: `voice-lease`, `cut`, `present_at`, `attached`, `start-result` and `clock-pong` are live-only. New tests cover the live wire and pairing; old tests cover the legacy routes.
+- Legacy `/api/board` and `/api/session` are not mounted by the production `serve()`. They remain test adapters only, so unpaired or revoked devices cannot bypass capabilities.
+- The live client ignores the RTVI board-op copy on the voice connection so the shared-clock `present_at` copy over `/api/live` always wins. Headless tests and legacy adapters still see RTVI.
 - State (owner key, enrolled devices, owner token) lives under `TIZZAI_STATE_DIR` (default `~/.tizzai`), never in the repository.
 - Remaining gaps to the full vision: persistent audio pipeline across voice handoff, beat-level audio + drawing schedule, LAN multicast/discovery, PAKE pairing, multipath/NAT traversal, offline journal merge, and native-shell secure-context alternatives. Each can land behind the existing protocol primitives without changing their names.

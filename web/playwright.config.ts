@@ -23,7 +23,7 @@ export default defineConfig({
         TIZZAI_STATE_DIR: STATE_DIR,
         LOGURU_LEVEL: "WARNING",
       },
-      url: `http://localhost:${SERVER}/api/board/health`,
+      url: `http://localhost:${SERVER}/api/live/health`,
       reuseExistingServer: false,
     },
     {

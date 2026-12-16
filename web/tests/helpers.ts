@@ -19,6 +19,8 @@ const contexts: BrowserContext[] = [];
 export interface PairOpenOptions extends BrowserContextOptions {
   /** Runs on the new page before it opens `/?pair=...` (for route stubs). */
   beforeOpen?: (page: Page) => Promise<void> | void;
+  /** Capabilities requested for this device (default: all four). */
+  capabilities?: string[];
 }
 
 /** Creates a fresh browser context tracked for cleanup. */
@@ -40,10 +42,10 @@ export async function closePaired(): Promise<void> {
 }
 
 /** Asks the server for a fresh one-time pairing token (open pairing, or owner token when set). */
-export async function pairToken(request: APIRequestContext): Promise<string> {
+export async function pairToken(request: APIRequestContext, capabilities?: string[]): Promise<string> {
   const owner = process.env.TIZZAI_OWNER_TOKEN;
   const response = await request.post("/api/pair/code", {
-    data: {},
+    data: capabilities ? { capabilities } : {},
     headers: owner ? { "X-Tizzai-Owner": owner } : undefined,
   });
   expect(response.ok(), `POST /api/pair/code answered ${response.status()}`).toBe(true);
@@ -61,11 +63,11 @@ export async function pairOpen(
   request: APIRequestContext,
   options: PairOpenOptions = {},
 ): Promise<Page> {
-  const { beforeOpen, ...contextOptions } = options;
+  const { beforeOpen, capabilities, ...contextOptions } = options;
   const context = await openContext(browser, contextOptions);
   const page = await context.newPage();
   if (beforeOpen) await beforeOpen(page);
-  const token = await pairToken(request);
+  const token = await pairToken(request, capabilities);
   await page.goto(`/?pair=${encodeURIComponent(token)}`);
   await expect(page.getByTestId("board")).toHaveText("conectada");
   await expect(page.getByTestId("voice")).not.toHaveText("");

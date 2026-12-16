@@ -123,10 +123,17 @@ async def _handle_message(
         )
         return
     if kind == "start-lesson":
-        if "control" not in capabilities:
-            link.send({"type": "error", "error": "capability control required"})
-            return
         request_id = message.get("request_id")
+        if "control" not in capabilities:
+            link.send(
+                {
+                    "type": "start-result",
+                    "request_id": request_id,
+                    "ok": False,
+                    "error": "capability control required",
+                }
+            )
+            return
         lesson = message.get("lesson")
         if not isinstance(lesson, str):
             link.send({"type": "error", "error": "lesson is required"})
@@ -194,6 +201,10 @@ def add_live_routes(
 ) -> None:
     """Install pairing, device, live WebSocket and the offer guard on ``app``."""
     live_sockets: dict[str, set[WebSocket]] = {}
+
+    @app.get("/api/live/health")
+    async def live_health() -> dict:
+        return {"ok": True}
 
     @app.post("/api/pair/code")
     async def pair_code(request: Request) -> JSONResponse:
@@ -287,6 +298,8 @@ def add_live_routes(
             return _json_error("device_id is required", 422)
         if not identity.revoke(device_id):
             return _json_error("device not found", 404)
+        # Revocation ends any live voice the device still held, even with its socket gone.
+        await host.drop_voice(device_id)
         for websocket in list(live_sockets.get(device_id, ())):
             try:
                 await websocket.close(code=4401)
@@ -300,6 +313,9 @@ def add_live_routes(
         claims = identity.verify_token(websocket.cookies.get(DEVICE_COOKIE))
         if claims is None:
             await _safe_close(websocket, 4401)
+            return
+        if "view" not in claims.get("capabilities", []):
+            await _safe_close(websocket, 4403)
             return
         nonce = _b64url(secrets.token_bytes(32))
         await websocket.send_text(json.dumps({"type": "challenge", "nonce": nonce}))
@@ -358,17 +374,47 @@ def add_live_routes(
 
     if guard_offer:
 
-        @app.middleware("http")
-        async def guard_offer_middleware(request: Request, call_next):
-            if request.method.upper() != "POST" or request.url.path != "/api/offer":
-                return await call_next(request)
+        def _voice_device_for(request: Request) -> str | None:
             claims = identity.verify_token(request.cookies.get(DEVICE_COOKIE))
             if claims is None:
-                return _json_error("pair this device first", 401)
+                return None
             if "voice" not in (claims.get("capabilities") or []):
+                return None
+            return str(claims.get("device"))
+
+        @app.middleware("http")
+        async def guard_offer_middleware(request: Request, call_next):
+            path = request.url.path
+            method = request.method.upper()
+            # Pipecat exposes /start and a /sessions proxy that can mint or reuse a
+            # WebRTC pipeline without the paired device's identity. The live protocol
+            # only offers directly on /api/offer with the paired device's session_id.
+            if method == "POST" and path == "/start":
+                return _json_error("use the paired live offer", 401)
+            is_direct = path == "/api/offer" and method in ("POST", "PATCH")
+            is_proxy = (
+                method in ("POST", "PATCH")
+                and path.startswith("/sessions/")
+                and path.endswith("/api/offer")
+            )
+            if not is_direct and not is_proxy:
+                return await call_next(request)
+            device = _voice_device_for(request)
+            if device is None:
+                claims = identity.verify_token(request.cookies.get(DEVICE_COOKIE))
+                if claims is None:
+                    return _json_error("pair this device first", 401)
                 return _json_error("voice capability required", 403)
-            if "session_id" in request.query_params and request.query_params[
-                "session_id"
-            ] != claims.get("device"):
-                return _json_error("session_id does not match paired device", 403)
+            if is_proxy:
+                # /sessions/<id>/api/offer: the id must name the paired device too.
+                parts = path.split("/")
+                supplied = parts[2] if len(parts) > 2 else ""
+                if supplied != device:
+                    return _json_error("session_id does not match paired device", 403)
+            else:
+                supplied = request.query_params.get("session_id")
+                if supplied is None:
+                    return _json_error("session_id is required", 403)
+                if supplied != device:
+                    return _json_error("session_id does not match paired device", 403)
             return await call_next(request)

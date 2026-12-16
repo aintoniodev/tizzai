@@ -20,10 +20,11 @@ This is the implementation contract for ADR-0006. Code names and wire fields her
 
 ## Identity persistence and API (`server/tizzai/live/identity.py`)
 
-State dir comes from `TIZZAI_STATE_DIR` or defaults to `Path.home() / ".tizzai"`. Create it mode 0700; key files 0600. Files: `owner.json` (owner private/public JWK + owner_id), `devices.json` (device records), `owner_token` (random urlsafe admin token; env `TIZZAI_OWNER_TOKEN` overrides). Pairing tokens may be kept in memory (with expiry) or persisted; they are one-time and expire after 300 s by default.
+State dir comes from `TIZZAI_STATE_DIR` or defaults to `Path.home() / ".tizzai"`. Create it mode 0700; key files 0600. Files: `owner.json` (owner private/public JWK + owner_id), `devices.json` (device records, including a `generation` that advances on every (re)pair and revocation so old tokens cannot survive), `owner_token` (random urlsafe admin token; env `TIZZAI_OWNER_TOKEN` overrides). One-time pairing records are persisted under `pairings/` (0600, claimed by atomic rename) so `tizzai-pair` in one process can be claimed by a running server process. They expire after 300 s by default; the short display code is 10 base32 characters and maps to the same record, while the URL token is 256 bits.
 
 ```python
 CAPABILITIES = ("view", "annotate", "control", "voice")
+
 
 @dataclass
 class DeviceRecord:
@@ -34,6 +35,7 @@ class DeviceRecord:
     active: bool
     created_at: float
 
+
 class IdentityStore:
     def __init__(self, state_dir: Path, *, owner_token: str | None = None) -> None: ...
     @property
@@ -43,12 +45,17 @@ class IdentityStore:
     @property
     def owner_public_jwk(self) -> dict: ...
 
-    def create_pairing(self, *, capabilities: Sequence[str] | None = None, ttl: float = 300) -> dict:
+    def create_pairing(
+        self, *, capabilities: Sequence[str] | None = None, ttl: float = 300
+    ) -> dict:
         """Return {"token", "code", "expires_at", "capabilities"}. Token is a random URL-safe secret; code is a short display form (tests may use token directly)."""
+
     def claim_pairing(self, token: str, *, name: str, public_key_jwk: dict) -> dict:
         """Consume a live pairing token. Validate P-256 JWK. Create (or idempotently return active device with the same key) and return {"device_id", "capabilities", "owner", "token"} where token is the signed capability token. Raise IdentityError on invalid/expired/used token or bad key."""
+
     def verify_token(self, token: str | None) -> dict | None:
         """Verify signature/expiry/device active; return claims dict or None."""
+
     def verify_signature(self, device_id: str, message: bytes, signature_b64url: str) -> bool: ...
     def revoke(self, device_id: str) -> bool: ...
     def devices(self) -> list[dict]: ...  # public records without private data
@@ -56,13 +63,13 @@ class IdentityStore:
 
 ## Pairing HTTP routes (`server/tizzai/live/gateway.py`)
 
-`add_live_routes(app, host, identity, *, open_pairing=False, guard_offer=True)` installs:
+`add_live_routes(app, host, identity, *, open_pairing=False, guard_offer=True)` installs the routes below (and `GET /api/live/health`) and requires the `view` capability to attach to `/api/live` (other capabilities are checked per message):
 
 - `POST /api/pair/code` — body optional `{"capabilities": [...], "ttl": seconds}`. Owner-auth required: header `X-Tizzai-Owner: <owner_token>` (or `Authorization: Bearer <owner_token>`), unless `open_pairing=True` or env `TIZZAI_PAIRING_OPEN` is truthy. Returns `{"token", "code", "url_path": "/?pair=<token>", "expires_at", "capabilities"}`. 401 without owner auth; 400 for unknown capabilities.
 - `POST /api/pair/claim` — body `{"token": str, "name": str, "public_key_jwk": dict}`. On success sets cookie `tizzai_device=<signed token>` (HttpOnly, SameSite=Lax, Path=/, secure when request scheme/forwarded proto is https) and returns `{"device_id", "name", "capabilities", "owner"}`. 400/401/422 JSON error with `{"error": ...}`.
 - `GET /api/me` — returns `{"device_id", "name", "capabilities", "owner"}` for a valid cookie, else 401.
 - `POST /api/devices/revoke` — body `{"device_id": str}`; owner-auth; returns `{"revoked": true}` or 404.
-- Any `/api/offer` (HTTP, including OPTIONS? only POST) when `guard_offer=True`: if cookie missing/invalid, return 401 `{"error": "pair this device first"}`; if no `voice` capability, 403; if query `session_id` differs from token device (when supplied), 403. Valid requests continue. Own logout not needed.
+- Any `/api/offer` (HTTP, including OPTIONS? only POST) when `guard_offer=True`: if cookie missing/invalid, return 401 `{"error": "pair this device first"}`; if no `voice` capability, 403; require `session_id` query equal to the token device (missing or different is 403), and guard PATCH `/api/offer` the same way. Also block `POST /start` (401) and guard `POST`/`PATCH /sessions/<id>/api/offer` so the paired device id is required, closing Pipecat's unauthenticated session-proxy route. Valid requests continue. Own logout not needed.
 
 ## WebSocket `/api/live`
 
@@ -97,8 +104,8 @@ Auth handshake, all JSON text:
 - `SessionHost.connect_live(device, capabilities) -> LiveLink` returns a link whose `outbox` receives serialized messages; it must queue the current snapshot/lease/lesson exactly as legacy `connect` does, and register for broadcasts. `disconnect_live(link)`, `host.release_voice`/`drop_voice(device)`, and capability checks for live messages live in host/gateway as appropriate.
 - Legacy links (`/api/board?device=...`) keep their exact current wire (existing tests must pass unchanged). Live links get new wire only.
 - Trace/journal (`server/tizzai/trace.py`): each event gains `"session": <trace stem>` and `"seq": <int starting at 1>` (keep `t`/`type`/fields). `Trace` keeps in-memory events and exposes `cursor` (last seq) and `events_since(cursor)`; repository `read_trace` unchanged signature. Journal event additions: host records `cut` `{reason, board_seq, at}` once per freeze broadcast (before/at sending; do not double-record), `device_attached` `{device}`, `device_detached` `{device}`, and `voice_lease` `{holder, epoch, state}` on lease changes. Existing tests may see extra events only in live-host runs; headless tests must keep working.
-- `fake_server.py`: constructs an `IdentityStore` in a temp state dir, enables open pairing (`TIZZAI_PAIRING_OPEN=1`) and adds live routes + offer guard; `/api/test/reset` keeps existing behavior (devices may persist).
-- `bot.py`: production wiring uses `IdentityStore` from `TIZZAI_STATE_DIR` (default `~/.tizzai`), owner token auth, `add_live_routes`, and `serve` still installs `/api/offer` guard. Make sure legacy `/api/board` tests that construct FastAPI manually without live routes still work.
+- `fake_server.py`: constructs an `IdentityStore` in `TIZZAI_STATE_DIR` when set, else a temp state dir, enables open pairing (`TIZZAI_PAIRING_OPEN=1`) and adds live routes + offer guard; `/api/test/reset` keeps existing behavior (devices may persist).
+- `bot.py`: production wiring loads `.env` into the environment before constructing `IdentityStore` (so `TIZZAI_STATE_DIR` / owner token / open-pairing settings match `tizzai-pair`), owner token auth, `add_live_routes`, and `serve` still installs `/api/offer` guard. Production `serve()` does not mount the legacy `/api/board` or `/api/session` routes; those exist only for legacy tests via `add_board_routes`. Make sure legacy `/api/board` tests that construct FastAPI manually without live routes still work.
 - `session.py` / `voice_bot`: no pipeline rewrite required. Host `take_voice` acquires the lease, broadcasts lease, and cancels previous runner; `release_voice` releases only when runner still owns it; live lease epoch stored to fence stale releases. `voice_bot` receives device id from `/api/offer?session_id=`; guard middleware ensures it is a paired device with `voice` capability.
 
 ## Client (`web/src/`)

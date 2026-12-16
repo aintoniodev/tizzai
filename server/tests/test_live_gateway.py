@@ -15,7 +15,7 @@ from tizzai.bot import lesson_routes
 from tizzai.host import SessionHost, add_board_routes
 from tizzai.lessons import LessonCatalog
 from tizzai.live.gateway import add_live_routes
-from tizzai.live.identity import IdentityStore
+from tizzai.live.identity import IdentityError, IdentityStore
 from tizzai.session import Session, SessionRefused
 from tizzai.testing import FAKE_MODEL
 from tizzai.trace import Trace, read_trace
@@ -65,6 +65,10 @@ def build_app(tmp_path, *, open_pairing=False, guard_offer=True, add_dummy_offer
         @app.post("/api/offer")
         async def dummy_offer() -> dict:
             return {"ok": True}
+
+        @app.post("/sessions/{session_id}/api/offer")
+        async def dummy_session_offer(session_id: str) -> dict:
+            return {"ok": True, "session_id": session_id}
 
     return TestClient(app), host, identity
 
@@ -409,7 +413,9 @@ def test_view_only_capabilities_cannot_control_annotate_or_voice(tmp_path):
             {"type": "start-lesson", "request_id": "r1", "lesson": "juez-en-dos-trazos"}
         )
         error = websocket.receive_json()
-        assert error["type"] == "error"
+        assert error["type"] == "start-result"
+        assert error["ok"] is False
+        assert error["request_id"] == "r1"
         assert "control" in error["error"]
 
         for kind in ("pause", "resume"):
@@ -777,8 +783,8 @@ def test_offer_guard_checks_cookie_capability_and_session_id(tmp_path):
         client, identity, capabilities=["voice"], name="Speaker"
     )
     response = client.post("/api/offer", headers=device_headers(voice_token))
-    assert response.status_code == 200
-    assert response.json() == {"ok": True}
+    assert response.status_code == 403
+    assert "session_id" in response.json()["error"]
 
     response = client.post("/api/offer?session_id=dev_other", headers=device_headers(voice_token))
     assert response.status_code == 403
@@ -790,6 +796,19 @@ def test_offer_guard_checks_cookie_capability_and_session_id(tmp_path):
     )
     assert response.status_code == 200
     assert response.json() == {"ok": True}
+
+    # Pipecat's unauthenticated /start and /sessions proxy cannot mint or reuse a voice.
+    assert client.post("/start", json={"transport": "webrtc"}).status_code == 401
+    for headers in ({}, device_headers(view_token), device_headers(voice_token)):
+        response = client.post("/sessions/other/api/offer", headers=headers, json={})
+        assert response.status_code in (401, 403)
+    response = client.post(
+        f"/sessions/{voice_device['device_id']}/api/offer",
+        headers=device_headers(voice_token),
+        json={},
+    )
+    assert response.status_code == 200
+    assert response.json()["session_id"] == voice_device["device_id"]
 
     # Only POST /api/offer is guarded.
     assert client.get("/api/offer", headers=device_headers(voice_token)).status_code != 401
@@ -847,6 +866,95 @@ def test_pair_cli_prints_url_and_code(tmp_path, monkeypatch, capsys):
     out = capsys.readouterr().out
     match = re.search(r"Pairing URL: https://example\.test/\?pair=([A-Za-z0-9_-]+)", out)
     assert match
-    assert re.search(r"Pairing code: [A-Z0-9]{6}", out)
+    assert re.search(r"Pairing code: [A-Z0-9]{10}", out)
     assert "Capabilities: view, voice" in out
     assert (tmp_path / "state" / "owner.json").exists()
+    # A server process that never saw the CLI's memory still claims the printed token.
+    server = IdentityStore(tmp_path / "state")
+    _, jwk = new_device_key()
+    claimed = server.claim_pairing(match.group(1), name="iPad", public_key_jwk=jwk)
+    assert claimed["capabilities"] == ["view", "voice"]
+    assert server.verify_token(claimed["token"]) is not None
+
+
+def test_pairing_created_by_another_instance_claim_persists_and_codes_claim(tmp_path):
+    state_dir = tmp_path / "state"
+    server = IdentityStore(state_dir)
+    cli = IdentityStore(state_dir)
+
+    pairing = cli.create_pairing(capabilities=["view", "annotate"])
+    _, jwk = new_device_key()
+    claimed = server.claim_pairing(pairing["token"], name="iPad", public_key_jwk=jwk)
+    assert claimed["capabilities"] == ["view", "annotate"]
+    with pytest.raises(IdentityError):
+        server.claim_pairing(pairing["token"], name="Again", public_key_jwk=jwk)
+
+    by_code = cli.create_pairing(capabilities=["view"])
+    _, phone_jwk = new_device_key()
+    phone = server.claim_pairing(by_code["code"], name="Phone", public_key_jwk=phone_jwk)
+    assert phone["capabilities"] == ["view"]
+    reopened = IdentityStore(state_dir)
+    assert reopened.verify_token(phone["token"]) is not None
+
+
+def test_a_device_without_view_capability_cannot_attach(tmp_path):
+    client, _, identity = build_app(tmp_path)
+    private_key, _, _, token, _ = pair(client, identity, capabilities=["annotate"])
+    with client:
+        with client.websocket_connect("/api/live", headers=device_headers(token)) as websocket:
+            with pytest.raises(WebSocketDisconnect) as closed:
+                websocket.receive_json()
+    assert closed.value.code == 4403
+
+
+def test_revoke_drops_the_active_voice_lease_and_cancels_its_runner(tmp_path):
+    client, host, identity = build_app(tmp_path)
+    private_key, _, claimed, token, _ = pair(client, identity)
+    device_id = claimed["device_id"]
+    runner = FakeRunner()
+    with client:
+        with client.websocket_connect("/api/live", headers=device_headers(token)) as websocket:
+            authenticate(websocket, private_key)
+            client.portal.call(host.take_voice, device_id, runner)
+            messages = receive_until(websocket, "voice-lease")
+            assert messages[-1]["lease"]["holder"] == device_id
+
+            response = client.post(
+                "/api/devices/revoke",
+                headers={"X-Tizzai-Owner": identity.owner_token},
+                json={"device_id": device_id},
+            )
+            assert response.status_code == 200
+            assert runner.cancelled is True
+            assert host.voice_lease.holder is None
+            with pytest.raises(WebSocketDisconnect) as closed:
+                websocket.receive_json()
+            assert closed.value.code == 4401
+
+
+def test_release_voice_releases_the_current_holder(tmp_path):
+    client, host, identity = build_app(tmp_path)
+    private_key, _, claimed, token, _ = pair(client, identity)
+    device_id = claimed["device_id"]
+    runner = FakeRunner()
+    with client:
+        with client.websocket_connect("/api/live", headers=device_headers(token)) as websocket:
+            authenticate(websocket, private_key)
+            client.portal.call(host.take_voice, device_id, runner)
+            assert receive_until(websocket, "voice-lease")[-1]["lease"]["holder"] == device_id
+            websocket.send_json({"type": "release-voice"})
+            assert receive_until(websocket, "voice-lease")[-1]["lease"]["holder"] is None
+            assert runner.cancelled is True
+
+
+def test_host_close_clears_the_session_and_late_disconnect_is_safe(tmp_path):
+    client, host, identity = build_app(tmp_path)
+    private_key, _, _, token, _ = pair(client, identity)
+    with client:
+        client.post("/api/session", json={"lesson": "juez-en-dos-trazos"})
+        with client.websocket_connect("/api/live", headers=device_headers(token)) as websocket:
+            authenticate(websocket, private_key)
+            host.close()
+            # Closing the link after the host has closed must not write to a closed trace.
+            websocket.close()
+    assert host.current_session is None

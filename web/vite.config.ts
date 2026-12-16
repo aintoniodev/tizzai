@@ -14,6 +14,6 @@ export default defineConfig({
     strictPort: true,
     // Devices on the tailnet reach the board as <machine>.<tailnet>.ts.net.
     allowedHosts: [".ts.net"],
-    proxy: { "/api": { target: server, ws: true } },
+    proxy: { "/api": { target: server, ws: true, xfwd: true } },
   },
 });

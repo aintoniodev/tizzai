@@ -257,6 +257,9 @@ export function App() {
 }
 
 function Board({ paired, onUnauthorized }: { paired: DeviceInfo; onUnauthorized: () => void }) {
+  const canAnnotate = paired.capabilities.includes("annotate");
+  const canControl = paired.capabilities.includes("control");
+  const canVoice = paired.capabilities.includes("voice");
   const [api, setApi] = useState<ExcalidrawImperativeAPI | null>(null);
   const [status, setStatus] = useState("idle");
   const [lessons, setLessons] = useState<LessonEntry[]>([]);
@@ -310,6 +313,11 @@ function Board({ paired, onUnauthorized }: { paired: DeviceInfo; onUnauthorized:
 
   const receive = useCallback(
     (message: unknown) => {
+      if (typeof message === "object" && message !== null && (message as { type?: unknown }).type === "error") {
+        const detail = (message as { error?: unknown }).error;
+        setStatus(`error: ${typeof detail === "string" ? detail : "error del servidor"}`);
+        return;
+      }
       const strokes = layer.current;
       if (!api || !strokes) {
         early.current.push(message);
@@ -448,6 +456,7 @@ function Board({ paired, onUnauthorized }: { paired: DeviceInfo; onUnauthorized:
     const follow = () => strokes.followView();
     // The learner's finished marks go to the server, which puts them on every board.
     const sendMarks = (_: unknown, state: Parameters<LearnerMarks["changes"]>[1]) => {
+      if (!canAnnotate) return;
       for (const message of marks.current.changes(api.getSceneElementsIncludingDeleted(), state)) {
         link.current?.send(message);
       }
@@ -459,7 +468,7 @@ function Board({ paired, onUnauthorized }: { paired: DeviceInfo; onUnauthorized:
       window.removeEventListener("resize", follow);
       layer.current = null;
     };
-  }, [api]);
+  }, [api, canAnnotate]);
 
   useEffect(() => {
     if (!api || !layer.current) return;
@@ -497,10 +506,16 @@ function Board({ paired, onUnauthorized }: { paired: DeviceInfo; onUnauthorized:
   }, []);
 
   const takeVoice = async () => {
+    if (!canVoice) {
+      setStatus("error: este dispositivo no puede llevar la voz");
+      return;
+    }
     // Starting from a click lets the browser play the tutor's voice.
     client.current = voiceClient({
       device: deviceRef.current,
-      onServerMessage: (message) => receiveRef.current(message),
+      // Board operations arrive once over /api/live, with shared-clock present_at.
+      // The RTVI copy on the voice channel stays ignored so it cannot beat it.
+      onServerMessage: () => undefined,
       onStatus: setStatus,
     });
     setStatus("connecting");
@@ -512,6 +527,10 @@ function Board({ paired, onUnauthorized }: { paired: DeviceInfo; onUnauthorized:
   };
 
   const start = async (confirm = false) => {
+    if (!canControl) {
+      setStatus("error: este dispositivo no puede controlar la lección");
+      return;
+    }
     const live = link.current;
     if (!live) {
       setStatus("error: no hay conexión con el servidor");
@@ -533,7 +552,7 @@ function Board({ paired, onUnauthorized }: { paired: DeviceInfo; onUnauthorized:
     }
     // The voice of an ended session, if this device had it, is let go before the new one.
     if (client.current) await releaseVoice();
-    await takeVoice();
+    if (canVoice) await takeVoice();
   };
 
   const pause = () => link.current?.send({ type: frozen === "pause" ? "resume" : "pause" });
@@ -562,6 +581,7 @@ function Board({ paired, onUnauthorized }: { paired: DeviceInfo; onUnauthorized:
         excalidrawAPI={setApi}
         initialData={{ appState: { viewBackgroundColor: "#ffffff", currentItemStrokeColor: LEARNER_COLOR } }}
         theme="light"
+        viewModeEnabled={!canAnnotate}
         UIOptions={{
           canvasActions: { loadScene: false, saveToActiveFile: false, export: false, saveAsImage: false },
           tools: { image: false },
@@ -587,14 +607,14 @@ function Board({ paired, onUnauthorized }: { paired: DeviceInfo; onUnauthorized:
         <span data-testid="frozen" data-reason={frozen ?? ""}>
           {frozen === "pause" ? "En pausa" : frozen === "interruption" ? "Te escucho" : ""}
         </span>
-        {(voiceHolder || frozen === "pause") && (
+        {canControl && (voiceHolder || frozen === "pause") && (
           <button onClick={pause} data-testid="pause">
             {frozen === "pause" ? "Seguir" : "Pausa"}
           </button>
         )}
         <label>
           Lección{" "}
-          <select value={lesson} onChange={(e) => setLesson(e.target.value)}>
+          <select value={lesson} onChange={(e) => setLesson(e.target.value)} disabled={!canControl}>
             {lessons.map((l) => (
               <option key={`${l.private}-${l.id}`} value={l.id} disabled={l.problems.length > 0}>
                 {lessonLabel(l)}
@@ -602,17 +622,17 @@ function Board({ paired, onUnauthorized }: { paired: DeviceInfo; onUnauthorized:
             ))}
           </select>
         </label>
-        {voiceHolder === device && lesson === running ? (
+        {canVoice && voiceHolder === device && lesson === running ? (
           <button onClick={releaseVoice}>Terminar</button>
-        ) : voiceHolder && lesson === running ? (
+        ) : canVoice && voiceHolder && lesson === running ? (
           <button onClick={takeVoice} data-testid="take-voice">
             Usar este dispositivo para la voz
           </button>
-        ) : (
+        ) : canControl ? (
           <button onClick={() => start()} data-testid="start" disabled={!lesson}>
             Empezar la lección
           </button>
-        )}
+        ) : null}
       </div>
       {asking && (
         <div

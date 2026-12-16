@@ -7,9 +7,10 @@ then its WebRTC offer to ``/api/offer``. Every device opens the board WebSocket 
 ``/api/board`` (:mod:`tizzai.host`).
 """
 
+from dotenv import load_dotenv
 from fastapi import APIRouter
 
-from tizzai.config import load_config
+from tizzai.config import REPO_ROOT, load_config
 from tizzai.gemini import gemini_live
 from tizzai.host import SessionHost, serve, voice_bot
 from tizzai.lessons import LessonCatalog
@@ -29,6 +30,8 @@ def lesson_routes(catalog: LessonCatalog) -> APIRouter:
 
 
 def main() -> None:
+    # Identity settings (TIZZAI_STATE_DIR, owner token, pairing) can come from .env too.
+    load_dotenv(REPO_ROOT / ".env")
     config = load_config()
     catalog = LessonCatalog(config.public_lessons, config.private_lessons)
     host = SessionHost(

@@ -42,6 +42,7 @@ class DeviceRecord:
     capabilities: list[str]
     active: bool
     created_at: float
+    generation: int = 0
 
     def public_dict(self) -> dict:
         return {
@@ -51,6 +52,7 @@ class DeviceRecord:
             "capabilities": list(self.capabilities),
             "active": self.active,
             "created_at": self.created_at,
+            "generation": self.generation,
         }
 
     @classmethod
@@ -62,6 +64,7 @@ class DeviceRecord:
             capabilities=list(data["capabilities"]),
             active=bool(data["active"]),
             created_at=float(data["created_at"]),
+            generation=int(data.get("generation", 0)),
         )
 
 
@@ -239,8 +242,9 @@ class IdentityStore:
         self.state_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
         os.chmod(self.state_dir, 0o700)
 
-        self._pairings: dict[str, _Pairing] = {}
-        self._pairing_codes: dict[str, str] = {}
+        self._pairings_dir = self.state_dir / "pairings"
+        self._pairings_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+        os.chmod(self._pairings_dir, 0o700)
 
         self._owner_path = self.state_dir / "owner.json"
         self._devices_path = self.state_dir / "devices.json"
@@ -310,13 +314,11 @@ class IdentityStore:
 
     def _load_or_create_owner_token(self, owner_token: str | None) -> None:
         env_token = os.environ.get("TIZZAI_OWNER_TOKEN") or None
+        persisted = ""
         if self._owner_token_path.exists():
             os.chmod(self._owner_token_path, 0o600)
             persisted = self._owner_token_path.read_text(encoding="utf-8").strip()
-            if not persisted:
-                persisted = secrets.token_urlsafe(32)
-                _write_private_file(self._owner_token_path, (persisted + "\n").encode("utf-8"))
-        else:
+        if not persisted:
             persisted = owner_token or env_token or secrets.token_urlsafe(32)
             _write_private_file(self._owner_token_path, (persisted + "\n").encode("utf-8"))
         self._owner_token = owner_token or env_token or persisted
@@ -347,10 +349,35 @@ class IdentityStore:
             requested.add(capability)
         return [item for item in CAPABILITIES if item in requested]
 
+    def _pairing_path(self, token: str) -> Path:
+        digest = hashlib.sha256(token.encode("utf-8")).hexdigest()
+        return self._pairings_dir / f"{digest}.json"
+
+    def _pairing_files(self) -> list[Path]:
+        return sorted(self._pairings_dir.glob("*.json"))
+
+    def _read_pairing_file(self, path: Path) -> _Pairing | None:
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+            capabilities = self._validate_capabilities(data.get("capabilities"))
+            return _Pairing(
+                token=str(data["token"]),
+                code=str(data["code"]),
+                expires_at=float(data["expires_at"]),
+                capabilities=capabilities,
+            )
+        except Exception:
+            return None
+
     def _new_code(self) -> str:
+        existing: set[str] = set()
+        for path in self._pairing_files():
+            pairing = self._read_pairing_file(path)
+            if pairing is not None:
+                existing.add(pairing.code)
         while True:
-            code = "".join(secrets.choice(_CODE_ALPHABET) for _ in range(6))
-            if code not in self._pairing_codes and code not in self._pairings:
+            code = "".join(secrets.choice(_CODE_ALPHABET) for _ in range(10))
+            if code not in existing:
                 return code
 
     def create_pairing(
@@ -361,20 +388,28 @@ class IdentityStore:
             raise IdentityError("ttl must be a number of seconds")
         if not math.isfinite(ttl) or ttl <= 0:
             raise IdentityError("ttl must be positive")
-        token = secrets.token_urlsafe(32)
-        while token in self._pairings:
-            token = secrets.token_urlsafe(32)
         now = time.time()
         expires_at = now + float(ttl)
+        # Pairing records live on disk so a CLI pairing link works in the running server.
+        for path in self._pairing_files():
+            pairing = self._read_pairing_file(path)
+            if pairing is not None and pairing.expires_at <= now:
+                path.unlink(missing_ok=True)
+                path.with_suffix(".used").unlink(missing_ok=True)
+        token = secrets.token_urlsafe(32)
+        while self._pairing_path(token).exists():
+            token = secrets.token_urlsafe(32)
         code = self._new_code()
-        pairing = _Pairing(
-            token=token,
-            code=code,
-            expires_at=expires_at,
-            capabilities=caps,
+        record = {
+            "token": token,
+            "code": code,
+            "expires_at": expires_at,
+            "capabilities": caps,
+        }
+        _write_private_file(
+            self._pairing_path(token),
+            (json.dumps(record, indent=2, sort_keys=True) + "\n").encode("utf-8"),
         )
-        self._pairings[token] = pairing
-        self._pairing_codes[code] = token
         return {
             "token": token,
             "code": code,
@@ -382,21 +417,36 @@ class IdentityStore:
             "capabilities": list(caps),
         }
 
-    def _lookup_pairing(self, token: Any) -> _Pairing:
+    def _consume_pairing(self, token: Any) -> _Pairing:
         if not isinstance(token, str) or not token:
             raise IdentityError("invalid pairing token")
-        pairing = self._pairings.get(token)
+        path: Path | None = self._pairing_path(token)
+        if not path.exists():
+            # A short display code names a pairing file; find it by scanning the live ones.
+            code = token.strip().upper()
+            path = None
+            for candidate in self._pairing_files():
+                pairing = self._read_pairing_file(candidate)
+                if pairing is not None and pairing.code == code:
+                    path = candidate
+                    break
+            if path is None:
+                raise IdentityError("invalid pairing token")
+        pairing = self._read_pairing_file(path)
         if pairing is None:
-            code = token.upper()
-            mapped = self._pairing_codes.get(code)
-            if mapped is not None:
-                pairing = self._pairings.get(mapped)
-        if pairing is None:
+            path.unlink(missing_ok=True)
             raise IdentityError("invalid pairing token")
-        if pairing.used:
-            raise IdentityError("pairing token already used")
         if time.time() >= pairing.expires_at:
+            path.unlink(missing_ok=True)
             raise IdentityError("pairing token expired")
+        # Atomically move the record out of the live folder: only one claim can win,
+        # even if the CLI and server or two requests race.
+        used_path = path.with_suffix(".used")
+        try:
+            os.replace(path, used_path)
+        except FileNotFoundError as exc:
+            raise IdentityError("pairing token already used") from exc
+        used_path.unlink(missing_ok=True)
         return pairing
 
     def _sign_capability_token(self, record: DeviceRecord, *, now: float) -> str:
@@ -408,6 +458,7 @@ class IdentityStore:
             "name": record.name,
             "public_key_jwk": _canonical_public_jwk_copy(record.public_key_jwk),
             "capabilities": list(record.capabilities),
+            "gen": record.generation,
             "iat": issued_at,
             "exp": issued_at + CAPABILITY_TOKEN_TTL,
         }
@@ -418,40 +469,26 @@ class IdentityStore:
         return f"{encoded_payload}.{signature}"
 
     def claim_pairing(self, token: str, *, name: str, public_key_jwk: dict) -> dict:
-        pairing = self._lookup_pairing(token)
         if not isinstance(name, str):
             raise IdentityError("device name must be a string")
         canonical_jwk, _ = _validate_public_jwk(public_key_jwk)
+        pairing = self._consume_pairing(token)
         device_id = _hash_id("dev_", canonical_jwk)
         now = time.time()
 
         existing = self._devices.get(device_id)
-        if existing is not None and existing.active:
-            record = existing
-        elif existing is not None:
-            record = DeviceRecord(
-                id=device_id,
-                name=name,
-                public_key_jwk=canonical_jwk,
-                capabilities=list(pairing.capabilities),
-                active=True,
-                created_at=now,
-            )
-            self._devices[device_id] = record
-            self._save_devices()
-        else:
-            record = DeviceRecord(
-                id=device_id,
-                name=name,
-                public_key_jwk=canonical_jwk,
-                capabilities=list(pairing.capabilities),
-                active=True,
-                created_at=now,
-            )
-            self._devices[device_id] = record
-            self._save_devices()
-
-        pairing.used = True
+        generation = (existing.generation if existing is not None else 0) + 1
+        record = DeviceRecord(
+            id=device_id,
+            name=name,
+            public_key_jwk=canonical_jwk,
+            capabilities=list(pairing.capabilities),
+            active=True,
+            created_at=existing.created_at if existing is not None else now,
+            generation=generation,
+        )
+        self._devices[device_id] = record
+        self._save_devices()
         signed_token = self._sign_capability_token(record, now=now)
         return {
             "device_id": record.id,
@@ -493,6 +530,10 @@ class IdentityStore:
         record = self._devices.get(device_id)
         if record is None or not record.active:
             return None
+        if payload.get("gen", 0) != record.generation:
+            return None
+        if payload.get("public_key_jwk") != _canonical_public_jwk_copy(record.public_key_jwk):
+            return None
         exp = payload.get("exp")
         if isinstance(exp, bool) or not isinstance(exp, (int, float)):
             return None
@@ -501,7 +542,12 @@ class IdentityStore:
         capabilities = payload.get("capabilities")
         if not isinstance(capabilities, list):
             return None
-        return payload
+        # The record is the authority: a token never outlives a capability change.
+        return {
+            **payload,
+            "name": record.name,
+            "capabilities": list(record.capabilities),
+        }
 
     def verify_signature(self, device_id: str, message: bytes, signature_b64url: str) -> bool:
         try:
@@ -529,6 +575,7 @@ class IdentityStore:
             return False
         if record.active:
             record.active = False
+            record.generation += 1
             self._save_devices()
         return True
 

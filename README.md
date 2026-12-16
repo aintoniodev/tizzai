@@ -65,11 +65,11 @@ To revoke a paired device, send its id to `POST /api/devices/revoke` with the ow
 ```sh
 curl -X POST http://localhost:7860/api/devices/revoke \
   -H "Content-Type: application/json" \
-  -H "X-Tizzai-Owner: $(cat ~/.tizzai/owner_token)" \
+  -H "X-Tizzai-Owner: $(cat "${TIZZAI_STATE_DIR:-$HOME/.tizzai}/owner_token")" \
   -d '{"device_id": "dev_..."}'
 ```
 
-A revoked device's token and socket stop working; pair it again with a new link to bring it back.
+If you set `TIZZAI_OWNER_TOKEN` in the environment, use that value instead. A revoked device's token and socket stop working, and any voice it still held hangs up; pair it again with a new link to bring it back.
 
 ### On the iPad and other devices: HTTPS over Tailscale
 
@@ -229,7 +229,8 @@ The live tier spends free quota and never runs in CI. Run it by hand:
 ```sh
 uv run pytest -m live -s   # short real sessions on Gemini Live, no screen (one drops its connection mid-segment,
                            # one circles a shape, one is interrupted by a spoken question); prints the traces
-# with the server running (uv run tizzai):
+# with the server running (uv run tizzai) and TIZZAI_OWNER_TOKEN set from
+# "${TIZZAI_STATE_DIR:-$HOME/.tizzai}/owner_token" (or pairing left open):
 cd web && npx playwright test -c playwright.live.config.ts   # real session over WebRTC, fake microphone
 ```
 

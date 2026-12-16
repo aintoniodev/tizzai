@@ -56,6 +56,16 @@ test("a pairing token pairs a device once and a reused token is refused", async 
   await expect(second.getByTestId("board")).toHaveCount(0);
 });
 
+test("a view-only device sees the board but no controls to change it", async ({ browser, request }) => {
+  const page = await pairOpen(browser, request, { capabilities: ["view"] });
+
+  await expect(page.getByTestId("board")).toHaveText("conectada");
+  await expect(page.getByTestId("start")).toHaveCount(0);
+  await expect(page.getByTestId("pause")).toHaveCount(0);
+  await expect(page.getByTestId("take-voice")).toHaveCount(0);
+  await expect(page.getByRole("combobox", { name: "Lección" })).toBeDisabled();
+});
+
 test("the live link syncs the shared server clock", async ({ browser, request }) => {
   const page = await pairOpen(browser, request);
   await expect

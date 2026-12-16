@@ -1,7 +1,7 @@
 // A live end-to-end session in headless Chromium: real session server, real Gemini Live,
 // a fake microphone. It spends free quota, so it is not part of `npm test`.
 // Run it by hand: start the server (`uv run tizzai`), set TIZZAI_OWNER_TOKEN to the
-// owner token printed by the server (or run a server with open pairing), then
+// owner token in <state dir>/owner_token (or run a server with open pairing), then
 // `npx playwright test -c playwright.live.config.ts`.
 import { expect, test } from "@playwright/test";
 import { closePaired, pairOpen } from "./helpers";
