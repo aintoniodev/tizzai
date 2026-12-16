@@ -24,7 +24,11 @@ async def interrupted_session_with_a_miss(sessions: Path) -> Path:
         sentence_seconds=0.3, answers=[[say("El juez es otro modelo.", 0.2)]]
     )
     learner = ScriptedLearner(
-        says=[interrupt("¿Quién es el juez?", after=0.75), miss("Ni idea."), "Decide si pasa."]
+        says=[
+            interrupt("¿Quién es el juez?", during="Luego, un juez"),
+            miss("Ni idea."),
+            "Decide si pasa.",
+        ]
     )
     session = await run_headless_session(load_lesson(LESSON), tutor, learner, trace_dir=sessions)
     return session.trace_path
