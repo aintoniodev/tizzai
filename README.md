@@ -41,7 +41,7 @@ You need [uv](https://docs.astral.sh/uv/), Node 22 or later, and a free Gemini A
 
    ```sh
    cd web
-   npm install
+   npm ci
    npm run dev
    ```
 
