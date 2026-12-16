@@ -58,7 +58,8 @@ started on the server's monotonic clock, and ``type``. Event types so far:
 - ``session_ended``.
 
 The trace never leaves the machine; sessions are written under ``sessions/``,
-which the repository does not track.
+which the repository does not track. The owner's labels sit next to them (see
+:mod:`tizzai.report`).
 """
 
 import json
