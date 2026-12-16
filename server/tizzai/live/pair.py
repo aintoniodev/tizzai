@@ -4,10 +4,14 @@ from __future__ import annotations
 
 import argparse
 from collections.abc import Sequence
+from pathlib import Path
+
+from dotenv import load_dotenv
 
 from tizzai.live.identity import IdentityError, IdentityStore
 
-DEFAULT_URL_BASE = "http://localhost:7860"
+REPO_ROOT = Path(__file__).resolve().parents[3]
+DEFAULT_URL_BASE = "http://localhost:5173"
 
 
 def _capabilities(value: str) -> list[str]:
@@ -29,6 +33,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
     capabilities = _capabilities(args.capabilities) if args.capabilities is not None else None
+    # Match the server: TIZZAI_STATE_DIR may come from the repository's .env.
+    load_dotenv(REPO_ROOT / ".env")
     identity = IdentityStore()
     try:
         pairing = identity.create_pairing(capabilities=capabilities)

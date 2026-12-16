@@ -9,7 +9,6 @@ import pytest
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.hazmat.primitives.asymmetric.utils import decode_dss_signature
-
 from tizzai.live.identity import (
     CAPABILITIES,
     IdentityError,
@@ -46,12 +45,8 @@ def owner_private_key(state_dir) -> ec.EllipticCurvePrivateKey:
     return ec.derive_private_key(int.from_bytes(d, "big"), ec.SECP256R1())
 
 
-def sign_owner_token(
-    state_dir, payload: dict
-) -> str:
-    encoded = b64url(
-        json.dumps(payload, separators=(",", ":"), sort_keys=True).encode("utf-8")
-    )
+def sign_owner_token(state_dir, payload: dict) -> str:
+    encoded = b64url(json.dumps(payload, separators=(",", ":"), sort_keys=True).encode("utf-8"))
     signature = sign_raw(owner_private_key(state_dir), encoded.encode("ascii"))
     return f"{encoded}.{signature}"
 
@@ -101,9 +96,7 @@ def test_pairing_claim_produces_verifiable_token_and_device_signature(tmp_path):
     assert pairing["expires_at"] > time.time()
     assert pairing["capabilities"] == ["view", "voice"]
 
-    claimed = store.claim_pairing(
-        pairing["token"], name="Laptop", public_key_jwk=jwk
-    )
+    claimed = store.claim_pairing(pairing["token"], name="Laptop", public_key_jwk=jwk)
 
     assert claimed["device_id"].startswith("dev_")
     assert claimed["capabilities"] == ["view", "voice"]
@@ -127,9 +120,12 @@ def test_pairing_claim_produces_verifiable_token_and_device_signature(tmp_path):
     signature = sign_raw(private_key, message)
     assert store.verify_signature(claimed["device_id"], message, signature) is True
     assert store.verify_signature(claimed["device_id"], b"other", signature) is False
-    assert store.verify_signature(claimed["device_id"], message, sign_raw(
-        new_device_key()[0], message
-    )) is False
+    assert (
+        store.verify_signature(
+            claimed["device_id"], message, sign_raw(new_device_key()[0], message)
+        )
+        is False
+    )
 
 
 def test_pairing_token_is_one_time_and_expires(tmp_path):
@@ -215,22 +211,16 @@ def test_claiming_the_same_key_returns_the_active_device(tmp_path):
     private_key, jwk = new_device_key()
 
     first_pairing = store.create_pairing()
-    first = store.claim_pairing(
-        first_pairing["token"], name="Laptop", public_key_jwk=jwk
-    )
+    first = store.claim_pairing(first_pairing["token"], name="Laptop", public_key_jwk=jwk)
     second_pairing = store.create_pairing()
-    second = store.claim_pairing(
-        second_pairing["token"], name="Laptop Again", public_key_jwk=jwk
-    )
+    second = store.claim_pairing(second_pairing["token"], name="Laptop Again", public_key_jwk=jwk)
 
     assert second["device_id"] == first["device_id"]
     assert second["owner"] == first["owner"]
     assert second["token"] != first["token"]
     assert store.verify_token(second["token"]) is not None
     assert len(store.devices()) == 1
-    assert store.verify_signature(
-        first["device_id"], b"hello", sign_raw(private_key, b"hello")
-    )
+    assert store.verify_signature(first["device_id"], b"hello", sign_raw(private_key, b"hello"))
 
 
 def test_revocation_invalidates_tokens_and_signatures(tmp_path):
@@ -262,9 +252,7 @@ def test_tampered_or_expired_capability_tokens_are_refused(tmp_path):
     token = claimed["token"]
     payload_segment, signature_segment = token.split(".")
 
-    payload = json.loads(
-        base64.urlsafe_b64decode(payload_segment + "==").decode("utf-8")
-    )
+    payload = json.loads(base64.urlsafe_b64decode(payload_segment + "==").decode("utf-8"))
     payload["name"] = "Tampered"
     payload["capabilities"] = ["view"]
     tampered_payload = b64url(
@@ -318,9 +306,7 @@ def test_state_persists_devices_and_revocation_across_reopen(tmp_path):
     store = IdentityStore(state_dir)
     private_key, jwk = new_device_key()
     pairing = store.create_pairing()
-    claimed = store.claim_pairing(
-        pairing["token"], name="Laptop", public_key_jwk=jwk
-    )
+    claimed = store.claim_pairing(pairing["token"], name="Laptop", public_key_jwk=jwk)
     device_id = claimed["device_id"]
     token = claimed["token"]
     signature = sign_raw(private_key, b"reopen")
@@ -340,9 +326,7 @@ def test_state_persists_devices_and_revocation_across_reopen(tmp_path):
 
     _, second_jwk = new_device_key()
     second_pairing = again.create_pairing()
-    second = again.claim_pairing(
-        second_pairing["token"], name="Phone", public_key_jwk=second_jwk
-    )
+    second = again.claim_pairing(second_pairing["token"], name="Phone", public_key_jwk=second_jwk)
     assert second["device_id"] != device_id
     final = IdentityStore(state_dir)
     assert {d["id"] for d in final.devices()} == {device_id, second["device_id"]}

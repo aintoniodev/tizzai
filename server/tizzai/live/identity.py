@@ -104,9 +104,7 @@ def _public_jwk_from_key(public_key: ec.EllipticCurvePublicKey) -> dict:
     }
 
 
-def _private_jwk_from_key(
-    private_key: ec.EllipticCurvePrivateKey, public_jwk: dict
-) -> dict:
+def _private_jwk_from_key(private_key: ec.EllipticCurvePrivateKey, public_jwk: dict) -> dict:
     d = private_key.private_numbers().private_value
     return {
         "kty": "EC",
@@ -236,9 +234,7 @@ class IdentityStore:
     ) -> None:
         if state_dir is None:
             env_dir = os.environ.get("TIZZAI_STATE_DIR")
-            state_dir = (
-                Path(env_dir).expanduser() if env_dir else Path.home() / ".tizzai"
-            )
+            state_dir = Path(env_dir).expanduser() if env_dir else Path.home() / ".tizzai"
         self.state_dir = Path(state_dir).expanduser()
         self.state_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
         os.chmod(self.state_dir, 0o700)
@@ -319,14 +315,10 @@ class IdentityStore:
             persisted = self._owner_token_path.read_text(encoding="utf-8").strip()
             if not persisted:
                 persisted = secrets.token_urlsafe(32)
-                _write_private_file(
-                    self._owner_token_path, (persisted + "\n").encode("utf-8")
-                )
+                _write_private_file(self._owner_token_path, (persisted + "\n").encode("utf-8"))
         else:
             persisted = owner_token or env_token or secrets.token_urlsafe(32)
-            _write_private_file(
-                self._owner_token_path, (persisted + "\n").encode("utf-8")
-            )
+            _write_private_file(self._owner_token_path, (persisted + "\n").encode("utf-8"))
         self._owner_token = owner_token or env_token or persisted
 
     @property
@@ -343,14 +335,10 @@ class IdentityStore:
 
     # --- pairing ---------------------------------------------------------
 
-    def _validate_capabilities(
-        self, capabilities: Sequence[str] | None
-    ) -> list[str]:
+    def _validate_capabilities(self, capabilities: Sequence[str] | None) -> list[str]:
         if capabilities is None:
             return list(CAPABILITIES)
-        if isinstance(capabilities, (str, bytes)) or not isinstance(
-            capabilities, Sequence
-        ):
+        if isinstance(capabilities, (str, bytes)) or not isinstance(capabilities, Sequence):
             raise IdentityError("capabilities must be a sequence of known capabilities")
         requested: set[str] = set()
         for capability in capabilities:
@@ -426,14 +414,10 @@ class IdentityStore:
         encoded_payload = _b64url_encode(
             json.dumps(payload, separators=(",", ":"), sort_keys=True).encode("utf-8")
         )
-        signature = _sign_es256(
-            self._owner_private_key, encoded_payload.encode("ascii")
-        )
+        signature = _sign_es256(self._owner_private_key, encoded_payload.encode("ascii"))
         return f"{encoded_payload}.{signature}"
 
-    def claim_pairing(
-        self, token: str, *, name: str, public_key_jwk: dict
-    ) -> dict:
+    def claim_pairing(self, token: str, *, name: str, public_key_jwk: dict) -> dict:
         pairing = self._lookup_pairing(token)
         if not isinstance(name, str):
             raise IdentityError("device name must be a string")
@@ -519,9 +503,7 @@ class IdentityStore:
             return None
         return payload
 
-    def verify_signature(
-        self, device_id: str, message: bytes, signature_b64url: str
-    ) -> bool:
+    def verify_signature(self, device_id: str, message: bytes, signature_b64url: str) -> bool:
         try:
             if not isinstance(device_id, str):
                 return False
