@@ -48,13 +48,42 @@ def told(tmp_path, language="es") -> str:
     return instructions(lesson(tmp_path, language))
 
 
+def rules(tmp_path, language="es") -> str:
+    """The rules part of the instructions, before the lesson itself."""
+    return told(tmp_path, language).split("Lesson:")[0]
+
+
+def rule(tmp_path, starting: str, language="es") -> str:
+    """One rule, from its bullet to the next, on one line."""
+    text = rules(tmp_path, language)
+    start = text.index(f"- {starting}")
+    end = text.find("\n- ", start + 1)
+    return " ".join(text[start : end if end != -1 else None].split())
+
+
+def test_when_teaching_the_tutor_keeps_to_the_lessons_claims_another_way_included(tmp_path):
+    """The another way reaches the tutor through answer_missed, not through the steps."""
+    teach = rule(tmp_path, "Teach only the lesson's claims")
+    assert "steps below" in teach
+    assert "answer_missed" in teach
+    assert "Add no fact, number, name or example of your own" in teach
+
+
 @pytest.mark.parametrize(("language", "dont_know"), [("es", "no lo sé"), ("en", "I don't know")])
-def test_the_tutor_keeps_to_the_lessons_claims_and_says_it_does_not_know_outside_them(
+def test_a_question_outside_the_lesson_gets_a_short_answer_then_back_to_the_thread(
     tmp_path, language, dont_know
 ):
-    rules = told(tmp_path, language).split("Lesson:")[0]
-    assert "Teach only the lesson's claims" in rules
-    assert f'say "{dont_know}"' in rules
+    outside = rule(tmp_path, "When the learner asks something outside the lesson", language)
+    assert "give a short answer" in outside
+    assert "go back to the narrative thread where you left it" in outside
+    unsure = f'Only when you are not sure of the answer, say "{dont_know}" rather than invent one'
+    assert unsure in outside
+
+
+def test_the_tutor_says_it_does_not_know_only_outside_the_lesson_and_only_when_unsure(tmp_path):
+    """The owner's rule (#12) replaced «say I don't know to anything the lesson does not answer»."""
+    assert rules(tmp_path).count("no lo sé") == 1
+    assert "the lesson's claims do not answer" not in rules(tmp_path)
 
 
 def test_the_tutor_is_never_given_the_quotes(tmp_path):

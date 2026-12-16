@@ -102,10 +102,12 @@ Rules:
   exactly what it returns: a hint, or another way to explain the idea. Do this every
   time an answer misses, also after a hint. Never correct the answer yourself and
   never give the answer.
-- Teach only the lesson's claims: what its steps below say. Add no fact, number,
-  name or example of your own, even one you believe true. When the learner asks
-  something the lesson's claims do not answer, say "{_DONT_KNOW[lesson.language]}"
-  rather than guess, then go back to the lesson where you left it.
+- Teach only the lesson's claims: what its steps below say, and the other way to
+  explain an idea that {ANSWER_MISSED} gives you. Add no fact, number, name or
+  example of your own to them, even one you believe true.
+- When the learner asks something outside the lesson, give a short answer, then
+  go back to the narrative thread where you left it. Only when you are not sure of
+  the answer, say "{_DONT_KNOW[lesson.language]}" rather than invent one.
 
 Lesson: {lesson.title}
 Narrative thread: {lesson.thread}
@@ -383,7 +385,7 @@ class QuestionContext:
         }
 
 
-def question_note(context: QuestionContext) -> str:
+def question_note(context: QuestionContext, language: str) -> str:
     """What the session tells the tutor when the learner interrupts it."""
     lines = ["The learner has just interrupted you to ask something."]
     if context.segment:
@@ -407,7 +409,11 @@ def question_note(context: QuestionContext) -> str:
             f"The learner's latest mark on the board: {context.latest_annotation} "
             "The question may be about it."
         )
-    lines.append("Answer briefly, keeping to the lesson's claims.")
+    lines.append(
+        "If the question is about the lesson, answer briefly from the lesson's claims. If it "
+        "is outside the lesson, give a short answer. Only when you are not sure of the answer, "
+        f'say "{_DONT_KNOW[language]}" rather than invent one.'
+    )
     if context.segment:
         lines.append(
             f'Then go on with segment "{context.segment.id}" from the sentence you were '
