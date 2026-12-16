@@ -8,8 +8,10 @@ and prints each one with pass or fail and its numbers.
 """
 
 import argparse
+import json
 import sys
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from pathlib import Path
 
 from tizzai.checks import (
@@ -157,7 +159,7 @@ def _hints(trace: list[dict]) -> Item:
     )
 
 
-def render(name: str, trace: list[dict]) -> str:
+def render(name: str, trace: list[dict], label: dict | None = None) -> str:
     """The report as the terminal shows it."""
     started = next((e for e in trace if e["type"] == "session_started"), {})
     length = trace[-1]["t"] if trace else 0.0
@@ -175,6 +177,10 @@ def render(name: str, trace: list[dict]) -> str:
         lines.append(f"{item.status.upper():<7} {item.name:<16} {item.summary}")
         lines += [f"{'':<10}{d}" for d in item.details]
     lines += ["", "Not checked by code: narrative thread, annotations, cost."]
+    if label is None:
+        lines.append(f"Label: none yet (tizzai-report label {name} pass|fail)")
+    else:
+        lines.append(f"Label: {describe_label(label)}")
     return "\n".join(lines)
 
 
@@ -206,6 +212,56 @@ def find_session(folder: Path, ref: str | None) -> Path:
     return matches[0]
 
 
+# What a fail label's note can be about: the quality bar's items, or something else.
+QUALITY_BAR = (
+    "narrative-thread",
+    "sync",
+    "interruption",
+    "answer",
+    "segments",
+    "annotations",
+    "cost",
+    "other",
+)
+
+
+def label_path(trace: Path) -> Path:
+    """Where a session's label lives: next to its trace, so it stays on the machine too."""
+    return trace.with_name(f"{trace.stem}.label.json")
+
+
+def read_label(trace: Path) -> dict | None:
+    path = label_path(trace)
+    return json.loads(path.read_text(encoding="utf-8")) if path.is_file() else None
+
+
+def write_label(trace: Path, verdict: str, item: str | None, note: str | None) -> dict:
+    """Label a session pass or fail; a fail names the item and the first thing that went wrong."""
+    if verdict == "fail" and not item:
+        raise ReportError(f"a fail label needs --item, one of: {', '.join(QUALITY_BAR)}")
+    if verdict == "fail" and not (note and note.strip()):
+        raise ReportError("a fail label needs --note: the first thing that went wrong")
+    label = {
+        "verdict": verdict,
+        "item": item if verdict == "fail" else None,
+        "note": note.strip() if note else None,
+        "labelled_at": datetime.now(UTC).isoformat(timespec="seconds"),
+    }
+    label_path(trace).write_text(json.dumps(label, ensure_ascii=False, indent=2) + "\n", "utf-8")
+    return label
+
+
+def describe_label(label: dict | None) -> str:
+    if label is None:
+        return "unlabelled"
+    parts = [label["verdict"]]
+    if label.get("item"):
+        parts.append(f"{label['item']}: {label['note']}")
+    elif label.get("note"):
+        parts.append(label["note"])
+    return ", ".join(parts)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="tizzai-report", description=__doc__.split("\n\n")[0])
     parser.add_argument(
@@ -214,14 +270,23 @@ def main(argv: list[str] | None = None) -> int:
     commands = parser.add_subparsers(dest="command", required=True)
     show = commands.add_parser("show", help="the quality-bar report on one session")
     show.add_argument("session", nargs="?", help="name, part of a name, or path (default: latest)")
+    label = commands.add_parser("label", help="label a session pass or fail")
+    label.add_argument("session", help="name, part of a name, or path")
+    label.add_argument("verdict", choices=("pass", "fail"))
+    label.add_argument("--item", choices=QUALITY_BAR, help="what failed (needed for fail)")
+    label.add_argument("--note", help="the first thing that went wrong (needed for fail)")
     args = parser.parse_args(argv)
 
     try:
         path = find_session(args.sessions, args.session)
+        if args.command == "label":
+            written = write_label(path, args.verdict, args.item, args.note)
+            print(f"{path.stem}: {describe_label(written)}")
+        else:
+            print(render(path.stem, read_trace(path), read_label(path)))
     except ReportError as error:
         print(f"tizzai-report: {error}", file=sys.stderr)
         return 1
-    print(render(path.stem, read_trace(path)))
     return 0
 
 

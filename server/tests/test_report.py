@@ -7,10 +7,12 @@ to provoke.
 
 import json
 import re
+import subprocess
 from pathlib import Path
 
+from tizzai.config import REPO_ROOT
 from tizzai.lesson import load_lesson
-from tizzai.report import main
+from tizzai.report import label_path, main
 from tizzai.testing import FakeTutor, ScriptedLearner, interrupt, miss, run_headless_session, say
 
 LESSON = Path(__file__).parents[2] / "lessons" / "juez-en-dos-trazos.yaml"
@@ -127,3 +129,54 @@ def test_a_name_that_matches_no_session_or_several_is_an_error(tmp_path, capsys)
     assert "no session matches 'nada'" in capsys.readouterr().err
     assert main(["--sessions", str(tmp_path), "show", "juez"]) == 1
     assert "2 sessions match 'juez'" in capsys.readouterr().err
+
+
+def test_the_owner_labels_a_session_fail_with_the_first_thing_that_went_wrong(tmp_path, capsys):
+    trace = write_trace(tmp_path, "20261216T090000000000Z-juez-en-dos-trazos", SLOW)
+
+    report_lines(
+        capsys,
+        "--sessions",
+        str(tmp_path),
+        "label",
+        "T0900",
+        "fail",
+        "--item",
+        "interruption",
+        "--note",
+        "kept talking over my question",
+    )
+    lines = report_lines(capsys, "show", str(trace))
+
+    assert lines[-1] == "Label: fail, interruption: kept talking over my question"
+    stored = json.loads(label_path(trace).read_text(encoding="utf-8"))
+    assert (stored["verdict"], stored["item"]) == ("fail", "interruption")
+    assert label_path(trace).parent == trace.parent
+
+
+def test_a_fail_label_needs_the_item_and_a_note(tmp_path, capsys):
+    trace = write_trace(tmp_path, "20261216T090000000000Z-juez-en-dos-trazos", SLOW)
+
+    assert main(["label", str(trace), "fail", "--item", "sync"]) == 1
+    assert "a fail label needs --note" in capsys.readouterr().err
+    assert main(["label", str(trace), "fail", "--note", "drew late"]) == 1
+    assert "a fail label needs --item" in capsys.readouterr().err
+    assert not label_path(trace).exists()
+
+
+def test_a_session_can_be_labelled_pass_and_relabelled(tmp_path, capsys):
+    trace = write_trace(tmp_path, "20261216T090000000000Z-juez-en-dos-trazos", SLOW)
+
+    report_lines(capsys, "label", str(trace), "fail", "--item", "sync", "--note", "late")
+    report_lines(capsys, "label", str(trace), "pass")
+
+    assert report_lines(capsys, "show", str(trace))[-1] == "Label: pass"
+
+
+def test_labels_of_recorded_sessions_are_never_committed():
+    label = label_path(REPO_ROOT / "sessions" / "20261216T090000000000Z-juez-en-dos-trazos.jsonl")
+
+    ignored = subprocess.run(
+        ["git", "check-ignore", "--no-index", "--quiet", str(label)], cwd=REPO_ROOT
+    )
+    assert ignored.returncode == 0, f"{label} is not ignored by git"
