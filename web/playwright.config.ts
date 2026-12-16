@@ -31,7 +31,15 @@ export default defineConfig({
     baseURL: `http://localhost:${BOARD}`,
     browserName: "chromium",
     // The voice device's microphone: Chromium's fake device, allowed without a prompt.
-    launchOptions: { args: ["--use-fake-ui-for-media-stream", "--use-fake-device-for-media-stream"] },
+    // Loopback ICE candidates let WebRTC connect on a machine with no LAN route.
+    launchOptions: {
+      args: [
+        "--use-fake-ui-for-media-stream",
+        "--use-fake-device-for-media-stream",
+        "--allow-loopback-in-peer-connection",
+      ],
+    },
+    permissions: ["microphone"],
   },
   projects: [{ name: "laptop", use: { viewport: { width: 1440, height: 900 } } }],
 });
