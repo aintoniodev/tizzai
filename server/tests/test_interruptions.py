@@ -40,7 +40,9 @@ async def test_the_voice_stops_within_300_ms_of_the_learner_starting_to_speak(tm
         answers=[[say("Es lo que contesta el modelo.", 0.3)]],
     )
 
-    _, trace = await run(tmp_path, tutor, interrupt("¿Qué respuesta?", after=0.5, seconds=0.4))
+    _, trace = await run(
+        tmp_path, tutor, interrupt("¿Qué respuesta?", during="Empezamos", seconds=0.4)
+    )
 
     [found] = interruptions(trace)
     assert found.voice_stopped is not None
@@ -53,7 +55,9 @@ async def test_the_answer_starts_within_1_s_of_the_learner_stopping(tmp_path):
         answers=[[say("Es lo que contesta el modelo.", 0.3)]],
     )
 
-    _, trace = await run(tmp_path, tutor, interrupt("¿Qué respuesta?", after=0.3, seconds=0.4))
+    _, trace = await run(
+        tmp_path, tutor, interrupt("¿Qué respuesta?", during="Empezamos", seconds=0.4)
+    )
 
     [found] = interruptions(trace)
     assert found.answer_started is not None
@@ -67,9 +71,9 @@ async def test_after_the_answer_the_session_resumes_at_the_same_segment(tmp_path
         sentence_seconds=0.3, answers=[[say("El juez es otro modelo.", 0.2)]]
     )
 
-    # Cut in the middle of the segment's second sentence, which names the judge.
+    # Cut the segment's second sentence, which names the judge.
     _, trace = await run(
-        tmp_path, tutor, interrupt("¿Quién es el juez?", after=0.75), "Decide si pasa."
+        tmp_path, tutor, interrupt("¿Quién es el juez?", during="Luego, un juez"), "Decide si pasa."
     )
 
     [found] = interruptions(trace)
@@ -95,7 +99,7 @@ async def test_an_interruption_freezes_the_board_until_the_answer_starts(tmp_pat
         answers=[[signal("respuesta"), say("Es lo que contesta el modelo.", 0.3)]],
     )
 
-    session, trace = await run(tmp_path, tutor, interrupt("¿Qué respuesta?", after=0.4))
+    session, trace = await run(tmp_path, tutor, interrupt("¿Qué respuesta?", during="Empezamos"))
 
     [found] = interruptions(trace)
     assert [op["op"] for op in session.device.board_ops()] == [
@@ -126,7 +130,7 @@ async def test_the_question_reaches_the_tutor_with_the_segment_and_the_shape_und
         answers=[[say("Es lo que contesta el modelo.", 0.3)]],
     )
 
-    _, trace = await run(tmp_path, tutor, interrupt("¿Qué respuesta?", after=0.4))
+    _, trace = await run(tmp_path, tutor, interrupt("¿Qué respuesta?", during="La respuesta es"))
 
     [context] = [e for e in trace if e["type"] == "question_context"]
     assert context["segment"] == "respuesta-y-juez"
@@ -154,7 +158,7 @@ async def test_the_question_reaches_the_tutor_with_the_first_sentence_it_has_not
         answers=[[say("Es lo que contesta el modelo.", 0.3)]],
     )
 
-    _, trace = await run(tmp_path, tutor, interrupt("¿Qué respuesta?", after=0.5))
+    _, trace = await run(tmp_path, tutor, interrupt("¿Qué respuesta?", during="Luego, un juez"))
 
     [context] = [e for e in trace if e["type"] == "question_context"]
     assert context["next_line"] == "Luego, un juez lee esa respuesta y dice si pasa o no."
@@ -174,7 +178,10 @@ async def test_a_question_outside_the_lesson_gets_a_short_answer_then_the_lesson
     )
 
     _, trace = await run(
-        tmp_path, tutor, interrupt("¿Cuál es la capital de España?", after=0.75), "Decide si pasa."
+        tmp_path,
+        tutor,
+        interrupt("¿Cuál es la capital de España?", during="Luego, un juez"),
+        "Decide si pasa.",
     )
 
     # The tutor is told to answer briefly, and to say «no lo sé» only when unsure.
@@ -225,7 +232,7 @@ async def test_a_question_after_the_learner_circles_a_shape_reaches_the_tutor_wi
         answers=[[say("Es el que decide.", 0.2)]],
     )
     learner = ScriptedLearner(
-        annotates=[circle_around_juez()], says=[interrupt("¿Qué hace este?", after=0.4)]
+        annotates=[circle_around_juez()], says=[interrupt("¿Qué hace este?", during="Ahora sigo")]
     )
 
     session = await run_headless_session(load_lesson(JUEZ), tutor, learner, trace_dir=tmp_path)
@@ -246,7 +253,9 @@ async def test_skip_said_during_an_interruption_moves_on_as_the_learner_asked_an
     session = await run_headless_session(
         load_lesson(VALIDAR),
         tutor,
-        ScriptedLearner(says=[interrupt(skip("Esto ya me lo sé, sigue."), after=0.75)]),
+        ScriptedLearner(
+            says=[interrupt(skip("Esto ya me lo sé, sigue."), during="Una persona los lee")]
+        ),
         trace_dir=tmp_path,
     )
 

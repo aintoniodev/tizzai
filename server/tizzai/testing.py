@@ -27,6 +27,8 @@ from google.genai.types import (
     Transcription,
 )
 from pipecat.frames.frames import (
+    BotStartedSpeakingFrame,
+    BotStoppedSpeakingFrame,
     DataFrame,
     EndFrame,
     Frame,
@@ -167,18 +169,22 @@ def go_back(text: str, to: str | None = None) -> Utterance:
 @dataclass(frozen=True)
 class Interrupt:
     utterance: Utterance
-    after: float
+    during: str
     seconds: float
 
 
-def interrupt(text: str | Utterance, *, after: float, seconds: float = 0.4) -> Interrupt:
-    """The learner starts speaking ``after`` seconds into the tutor's reply, for ``seconds``.
+def interrupt(text: str | Utterance, *, during: str, seconds: float = 0.4) -> Interrupt:
+    """The learner starts speaking as the tutor starts the sentence that begins with
+    ``during``, and speaks for ``seconds``.
 
-    A :func:`skip` or :func:`go_back` said this way moves the lesson instead of
-    being answered.
+    The fake notices the learner a little later (``detect_seconds``) and cuts that
+    sentence off, so it must last longer than that after its first words. Tied to
+    a sentence rather than to a time, the cut falls in the same place however
+    loaded the machine is. A :func:`skip` or :func:`go_back` said this way moves
+    the lesson instead of being answered.
     """
     utterance = text if isinstance(text, Utterance) else Utterance(text)
-    return Interrupt(utterance, after, seconds)
+    return Interrupt(utterance, during, seconds)
 
 
 @dataclass(frozen=True)
@@ -213,6 +219,23 @@ class LearnerSpeech(DataFrame):
 
     utterance: Utterance = field(default_factory=lambda: Utterance(""))
     seconds: float = 0.0
+    cut_in: "_CutIn | None" = None  # set when the learner cuts into a sentence
+
+
+@dataclass(frozen=True)
+class _CutIn:
+    """The learner cuts into the sentence that begins with ``sentence``.
+
+    The fake holds that sentence after its first words until the learner has
+    started, and the learner starts once the tutor's voice is playing. So the
+    learner starts while the tutor is heard, and the rest of the sentence lasts
+    from then on: the fake notices the learner and cuts in that sentence however
+    slow the machine is.
+    """
+
+    sentence: str
+    saying: asyncio.Future  # the tutor has started the sentence
+    spoke: asyncio.Future  # the learner has started speaking
 
 
 @dataclass
@@ -347,6 +370,8 @@ class FakeTutor(LLMService):
         self._segment: str | None = None
         self._learner_asked = False  # the next go_to_segment is one the learner asked for
         self._results: dict[str, asyncio.Future] = {}
+        self._cut_ins: list[_CutIn] = []
+        self._voice_on = asyncio.Event()  # the device is playing the tutor's voice
         self._reply_task: asyncio.Task | None = None
         self._left: list[Say | Call | _Missed] = []  # the reply in progress, steps not done yet
         self._cut: list[Say | Call | _Missed] | None = None  # what an interruption cut, to resume
@@ -383,6 +408,10 @@ class FakeTutor(LLMService):
             await self._cancel_reply()
             await self.push_frame(frame, direction)
         else:
+            if isinstance(frame, BotStartedSpeakingFrame):
+                self._voice_on.set()
+            elif isinstance(frame, BotStoppedSpeakingFrame):
+                self._voice_on.clear()
             await self.push_frame(frame, direction)
 
     async def push_frame(self, frame: Frame, direction: FrameDirection = FrameDirection.DOWNSTREAM):
@@ -393,9 +422,21 @@ class FakeTutor(LLMService):
                 waiting.set_result(frame.result)
         await super().push_frame(frame, direction)
 
+    def cut_in(self, sentence: str) -> _CutIn:
+        """The learner will cut into the next sentence that begins with ``sentence``."""
+        loop = asyncio.get_running_loop()
+        cut_in = _CutIn(sentence, loop.create_future(), loop.create_future())
+        self._cut_ins.append(cut_in)
+        return cut_in
+
     async def _hear(self, speech: LearnerSpeech) -> None:
+        if cut_in := speech.cut_in:
+            await cut_in.saying
+            await self._voice_on.wait()
         # The microphone's voice detection marks when the learner starts and stops.
         await self.broadcast_frame(VADUserStartedSpeakingFrame)
+        if cut_in:
+            cut_in.spoke.set_result(None)
         heard = asyncio.get_running_loop().time()
         if self._reply_task:
             await asyncio.sleep(self._detect_seconds)
@@ -553,6 +594,9 @@ class FakeTutor(LLMService):
     async def _speak(self, step: Say) -> None:
         # Gemini Live sends the words in chunks of a few words, spaces included,
         # each with its audio.
+        cut_in = next((c for c in self._cut_ins if step.text.startswith(c.sentence)), None)
+        if cut_in:
+            self._cut_ins.remove(cut_in)
         words = step.text.split(" ")
         chunks = [" ".join(words[i : i + 3]) for i in range(0, len(words), 3)]
         seconds = step.seconds / len(chunks)
@@ -562,6 +606,9 @@ class FakeTutor(LLMService):
             frame.includes_inter_frame_spaces = True
             await self.push_frame(frame)
             await self.push_frame(_voice(seconds))
+            if cut_in and i == 0:
+                cut_in.saying.set_result(None)
+                await cut_in.spoke
             await asyncio.sleep(seconds)
 
     async def _traced(self, direction: FrameDirection) -> None:
@@ -696,8 +743,8 @@ async def run_headless_session(
         for said in learner.says:
             if isinstance(said, Interrupt):
                 # Into the reply in progress, which the interruption ends; the answer follows.
-                await asyncio.sleep(said.after)
-                await worker.queue_frame(LearnerSpeech(said.utterance, said.seconds))
+                cut_in = tutor_service.cut_in(said.during)
+                await worker.queue_frame(LearnerSpeech(said.utterance, said.seconds, cut_in))
                 await reply_ended()
                 replies += 1
             elif isinstance(said, Press):
