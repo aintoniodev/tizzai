@@ -6,7 +6,17 @@ says, for each answer, whether it hits or misses the idea, as Gemini Live would 
 """
 
 from tizzai.checks import one_check_question_per_segment
-from tizzai.testing import FakeTutor, ScriptedLearner, go_back, miss, run_headless_session, skip
+from tizzai.testing import (
+    Call,
+    FakeTutor,
+    ScriptedLearner,
+    go_back,
+    go_to,
+    miss,
+    run_headless_session,
+    say,
+    skip,
+)
 from tizzai.trace import read_trace
 
 THREE_SEGMENTS = """\
@@ -248,3 +258,45 @@ async def test_the_recap_shows_the_whole_board_and_ties_the_ideas_together(tmp_p
     fit = next(e for e in trace if e["type"] == "board_op" and e["t"] >= recap["t"])
     assert fit["op"] == {"type": "board-op", "seq": 4, "op": "fit-board"}
     assert session.device.board_ops()[-1] == fit["op"]
+
+
+async def test_after_a_hint_or_the_other_way_the_tutor_is_told_to_report_a_new_miss_first(
+    tmp_path,
+):
+    tutor = FakeTutor.obedient()
+    await run_headless_session(
+        lesson_file(tmp_path),
+        tutor,
+        ScriptedLearner(says=[miss("No tengo ni idea."), miss("¿Escribe otra respuesta?")]),
+        trace_dir=tmp_path / "sessions",
+    )
+
+    told = [result["next"] for name, result in tutor.results if name == "answer_missed"]
+    assert len(told) == 2  # the hint, then the other way
+    for next_step in told:
+        assert 'first call answer_missed with segment_id "respuesta"' in next_step
+        assert "A guess phrased as a question is still an answer." in next_step
+
+
+async def test_a_miss_reported_again_before_the_learner_speaks_again_is_refused(tmp_path):
+    # Live, Gemini once reported the same missed answer three times in a row.
+    missed = Call("answer_missed", {"segment_id": "respuesta"})
+    tutor = FakeTutor(
+        replies=[
+            [go_to("respuesta"), say("¿De dónde sale la respuesta?")],
+            [missed, missed, say("Mira la caja.")],
+            [missed, say("Míralo de otro modo.")],
+        ]
+    )
+
+    session = await run_headless_session(
+        lesson_file(tmp_path),
+        tutor,
+        ScriptedLearner(says=[miss("No sé."), miss("¿De la caja?")]),
+        trace_dir=tmp_path / "sessions",
+    )
+
+    trace = read_trace(session.trace_path)
+    assert [e["misses"] for e in trace if e["type"] == "answer_missed"] == [1, 2]
+    [refused] = [e for e in trace if e["type"] == "tool_refused"]
+    assert refused["name"] == "answer_missed"

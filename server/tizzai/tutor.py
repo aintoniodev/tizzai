@@ -114,11 +114,12 @@ Rules:
   nothing more until they ask to go on. Then call {RESUME_LESSON} and go on from
   the sentence you were saying.
 - Ask each check question once, as written, then wait for the learner.
-- You judge each answer to a check question, and only that. If it hits the idea, say
-  so in a few words and go on. If it misses the idea, call {ANSWER_MISSED} and do
-  exactly what it returns: a hint, or another way to explain the idea. Do this every
-  time an answer misses, also after a hint. Never correct the answer yourself and
-  never give the answer.
+- You judge each answer to a check question, and only that. While a check question
+  waits, a guess the learner phrases as a question is still their answer. If it
+  hits the idea, say so in a few words and go on. If it misses the idea, call
+  {ANSWER_MISSED} first, before you say anything, and do exactly what it returns: a
+  hint, or another way to explain the idea. Do this every time an answer misses,
+  also after a hint. Never correct the answer yourself and never give the answer.
 - Teach only the lesson's claims: what its steps below say, and the other way to
   explain an idea that {ANSWER_MISSED} gives you. Add no fact, number, name or
   example of your own to them, even one you believe true.
@@ -199,9 +200,12 @@ def tools(lesson: Lesson) -> ToolsSchema:
     missed = FunctionSchema(
         name=ANSWER_MISSED,
         description=(
-            "Call it when the learner's answer to a check question misses the idea. "
-            "It returns what to do next: a hint to say, or steps that explain the idea "
-            "another way. Do them, then wait for the learner to try again."
+            "Call it every time the learner's answer to a check question misses the idea, "
+            "before you say anything about the answer: also after a hint, and also when "
+            "the answer is a guess, comes as a question, or is not knowing. It returns "
+            "what to do next: a hint to say, or steps that explain the idea another way. "
+            "Do them, then wait for the learner to try again. Never correct the answer "
+            "or give a hint of your own instead."
         ),
         properties={"segment_id": segment_id("The id of the segment whose question was missed.")},
         required=["segment_id"],
@@ -315,7 +319,24 @@ def _shape_id(shape_ids: list[str], description: str) -> dict:
     return {"type": "string", "enum": shape_ids, "description": description}
 
 
-def hint(text: str) -> dict:
+def _judge_the_answer(segment_id: str) -> str:
+    """How to judge the learner's next answer to a check question.
+
+    Gemini Live often judged a second wrong answer itself ("casi, pero no") instead
+    of calling the tool, so the hint and the other way never came from the server.
+    The result of the tool for a missed answer is the latest thing the tutor reads
+    before the learner answers again. (The result of asking the check question is not
+    the place: Gemini answers a result once its turn ends, and asked the question twice.)
+    """
+    return (
+        "A guess phrased as a question is still an answer. If the answer misses the "
+        f"idea (a wrong idea, a guess, or not knowing), first call {ANSWER_MISSED} with "
+        f'segment_id "{segment_id}", before you say anything, and do what it returns. Do '
+        "not correct the answer or give a hint of your own."
+    )
+
+
+def hint(text: str, segment_id: str) -> dict:
     """What the tutor is told to do after a missed answer, with a hint to give."""
     steps = _Steps()
     steps.add(f'say: "{text}"')
@@ -325,7 +346,8 @@ def hint(text: str) -> dict:
             "the answer and do not ask the check question again. Then stop and wait "
             "for the learner to try again. If that answer misses too, do not repeat "
             f"this hint and do not explain it yourself: call {ANSWER_MISSED} again, and "
-            "it gives you another way to explain the idea, with a new drawing."
+            "it gives you another way to explain the idea, with a new drawing. "
+            + _judge_the_answer(segment_id)
         ),
         "steps": str(steps),
     }
@@ -343,7 +365,7 @@ def another_way(segment: Segment) -> dict:
             "The learner missed again. Explain the idea another way: do these steps in "
             "one go, drawing each shape just before the sentence that names it. Then "
             "invite the learner to explain the idea once more, without asking the check "
-            "question again, and wait."
+            "question again, and wait. " + _judge_the_answer(segment.id)
         ),
         "steps": str(steps),
     }

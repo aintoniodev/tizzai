@@ -280,6 +280,8 @@ class FakeTutor(LLMService):
         self.instructions: str | None = None  # set by the session, as Gemini Live's settings are
         # Every message the session appended to the conversation: board notes, question notes.
         self.notes: list[str] = []
+        # The result of each of its tool calls, by tool name, in order.
+        self.results: list[tuple[str, dict]] = []
         self._steps: list[Say | Call] | None = None  # the obedient fake's steps
         self._next_step = 0
         self._segment: str | None = None
@@ -323,6 +325,7 @@ class FakeTutor(LLMService):
     async def push_frame(self, frame: Frame, direction: FrameDirection = FrameDirection.DOWNSTREAM):
         # Like Gemini Live, the fake hears the result of each of its tool calls.
         if isinstance(frame, FunctionCallResultFrame) and direction == FrameDirection.DOWNSTREAM:
+            self.results.append((frame.function_name, frame.result))
             if waiting := self._results.pop(frame.tool_call_id, None):
                 waiting.set_result(frame.result)
         await super().push_frame(frame, direction)

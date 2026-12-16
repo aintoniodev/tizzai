@@ -28,7 +28,8 @@ started on the server's monotonic clock, and ``type``. Event types so far:
 - ``board_op``: ``op``, the board operation sent to the devices (see
   :mod:`tizzai.board` for the operations).
 - ``tool_refused``: ``name``, ``error``: a tool call the board could not take,
-  such as a signal on a shape not drawn yet. No board operation follows it.
+  such as a signal on a shape not drawn yet, or a missed answer reported again
+  before the learner spoke again. No board operation follows it.
 - ``segment_started`` / ``segment_ended``: ``segment``. A segment starts when the
   tutor goes to it and ends when it goes to another one, at the recap, or when the
   session ends. Both carry ``learner_asked: true`` when the learner asked for the

@@ -343,3 +343,145 @@ async def test_a_real_interruption_is_timed_in_the_trace():
     print(f"segment: {first.segment}, resumed: {first.resumed_segment}")
     assert first.voice_stopped is not None
     assert first.answer_started is not None
+
+
+_voices: dict[str, bytes] = {}
+
+
+async def spoken(config, text: str) -> bytes:
+    """``text`` as the learner's voice, read once per test run."""
+    if text not in _voices:
+        _voices[text] = await learner_voice(config, text)
+    return _voices[text]
+
+
+SPEAKING = ("tutor_started_speaking", "tutor_stopped_speaking")
+
+
+class LiveSession:
+    """A real session on Gemini Live with a microphone the test speaks into.
+
+    The microphone sends silence until the test gives it speech. Silero marks when
+    the learner starts and stops, as it does live.
+    """
+
+    CHUNK = 320 * 2  # 20 ms at 16 kHz
+
+    def __init__(self) -> None:
+        from pipecat.audio.vad.silero import SileroVADAnalyzer
+
+        self.config = load_config()
+        catalog = LessonCatalog(self.config.public_lessons, self.config.private_lessons)
+        self.lesson = load_lesson(catalog.path(self.config.default_lesson))
+        self.session = Session(
+            self.lesson, trace_dir=self.config.trace_dir, model=self.config.model
+        )
+        self.worker = PipelineWorker(
+            self.session.pipeline(
+                gemini_live(self.config, self.session),
+                transport_out=HeadlessDevice(),
+                vad=SileroVADAnalyzer(),
+            ),
+            observers=self.session.observers(),
+            cancel_on_idle_timeout=False,
+            processor_unusable_policy=ProcessorUnusablePolicy.END,
+        )
+        self._speech: list[bytes] = []
+
+    def trace(self) -> list[dict]:
+        return read_trace(self.session.trace_path)
+
+    def now(self) -> float:
+        return self.session.trace.now()
+
+    def say(self, audio: bytes, label: str) -> float:
+        """Speak into the microphone; returns when, on the trace's clock, the speech starts."""
+        self._speech.extend(audio[i : i + self.CHUNK] for i in range(0, len(audio), self.CHUNK))
+        return self.session.trace.record("test_learner_speaks", text=label)["t"]
+
+    async def _microphone(self) -> None:
+        from pipecat.frames.frames import InputAudioRawFrame
+
+        while True:
+            audio = self._speech.pop(0) if self._speech else bytes(self.CHUNK)
+            await self.worker.queue_frame(
+                InputAudioRawFrame(audio, sample_rate=16000, num_channels=1)
+            )
+            await asyncio.sleep(0.02)
+
+    def tutor_speaking(self, trace) -> bool:
+        return sum(e["type"] == "tutor_started_speaking" for e in trace) > sum(
+            e["type"] == "tutor_stopped_speaking" for e in trace
+        )
+
+    async def until(self, done, seconds: float) -> bool:
+        """Wait until ``done(trace)``, for up to ``seconds``."""
+        for _ in range(int(seconds / 0.5)):
+            await asyncio.sleep(0.5)
+            if done(self.trace()):
+                return True
+        return False
+
+    async def until_quiet(self, after: float, seconds: float = 40, quiet: float = 2.5) -> bool:
+        """Wait until the tutor has spoken after ``after`` and been quiet for ``quiet`` s."""
+
+        def done(trace) -> bool:
+            spoke = [e["t"] for e in trace if e["type"] == "tutor_stopped_speaking"]
+            started = any(e["type"] == "tutor_started_speaking" and e["t"] > after for e in trace)
+            return (
+                started
+                and not self._speech
+                and not self.tutor_speaking(trace)
+                and self.now() - max(spoke, default=0) > quiet
+            )
+
+        return await self.until(done, seconds)
+
+    async def __aenter__(self) -> "LiveSession":
+        @self.worker.event_handler("on_pipeline_started")
+        async def started(worker, frame):
+            await self.session.start(worker)
+
+        self._runner = WorkerRunner(handle_sigint=False)
+        await self._runner.add_workers(self.worker)
+        self._running = asyncio.create_task(self._runner.run())
+        self._mic = asyncio.create_task(self._microphone())
+        return self
+
+    async def __aexit__(self, *exc) -> None:
+        self._mic.cancel()
+        await self._runner.cancel()
+        await self._running
+        self.session.end()
+        print(f"\ntrace: {self.session.trace_path}")
+        for event in self.trace():
+            if event["type"] not in (
+                "board_op",
+                "tutor_started_speaking",
+                "tutor_stopped_speaking",
+            ):
+                print(event)
+
+
+async def test_two_wrong_answers_get_the_hint_then_the_other_way_from_the_server():
+    """The learner misses the check question twice; each miss goes through the tool.
+
+    The second wrong answer comes as a question, the way the earlier live runs where
+    the tutor corrected it by itself had it.
+    """
+    config = load_config()
+    first = await spoken(config, "No tengo ni idea.")
+    second = await spoken(config, "¿El juez escribe otra respuesta mejor?")
+    async with LiveSession() as live:
+        asked = await live.until(lambda t: any(e["type"] == "check_question" for e in t), 60)
+        assert asked, "the tutor never asked its check question"
+        await live.until_quiet(after=0)
+        await live.until_quiet(after=live.say(first, "No tengo ni idea."))
+        await live.until_quiet(after=live.say(second, "¿El juez escribe otra respuesta mejor?"))
+
+    trace = live.trace()
+    misses = [e["misses"] for e in trace if e["type"] == "answer_missed"]
+    said = [e["text"] for e in trace if e["type"] == "learner_said"]
+    print(f"\nlearner said: {said}\nmisses: {misses}")
+    assert misses[:2] == [1, 2], "a wrong answer did not go through answer_missed"
+    assert any(e["type"] == "another_way" for e in trace)

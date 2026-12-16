@@ -98,6 +98,10 @@ class Session:
         self.current_segment: Segment | None = None  # none until the tutor enters the first
         self._misses: dict[str, int] = {}  # missed answers to each segment's check question
         self.learner_speaking = False  # as the local voice detection hears it
+        # How many times the local voice detection has heard the learner start speaking,
+        # and how many it had heard at each segment's latest missed answer.
+        self.learner_turns = 0
+        self._missed_at_turn: dict[str, int] = {}
         self.paused = False
         self.muted = False  # the tutor's speech does not reach the learner
         self.trace.record("session_started", lesson=lesson.id, model=model)
@@ -270,6 +274,7 @@ class Session:
                 self.trace.record("segment_ended", segment=self.current_segment.id, **asked)
             self.current_segment = segment
             self._misses.pop(segment.id, None)
+            self._missed_at_turn.pop(segment.id, None)
             self.trace.record("segment_started", segment=segment.id, **asked)
         return True
 
@@ -277,11 +282,22 @@ class Session:
         """The learner missed a segment's check question: what the tutor does next.
 
         The first miss gets the segment's first hint, the second its idea explained
-        another way, and later ones the remaining hints, in order.
+        another way, and later ones the remaining hints, in order. A miss reported
+        again before the learner has spoken again is refused, when the local voice
+        detection hears the learner (without it, the session cannot tell).
         """
         segment = next((s for s in self.lesson.segments if s.id == segment_id), None)
         if segment is None:
             return {"ok": False, "error": f"no segment {segment_id!r} in this lesson"}
+        if self.learner_turns and self._missed_at_turn.get(segment.id) == self.learner_turns:
+            # Reported again before the learner answered again: Gemini sometimes repeats it.
+            error = (
+                "the learner has not answered again since the last missed answer; wait for "
+                f"their answer, and call {tutor.ANSWER_MISSED} only if that answer misses"
+            )
+            self.trace.record("tool_refused", name=tutor.ANSWER_MISSED, error=error)
+            return {"ok": False, "error": error}
+        self._missed_at_turn[segment.id] = self.learner_turns
         misses = self._misses[segment.id] = self._misses.get(segment.id, 0) + 1
         self.trace.record("answer_missed", segment=segment.id, misses=misses)
         if misses == 2:
@@ -292,7 +308,7 @@ class Session:
             return tutor.no_more_hints()
         text = segment.hints[hint_index]
         self.trace.record("hint", segment=segment.id, text=text)
-        return tutor.hint(text)
+        return tutor.hint(text, segment.id)
 
     # The connection to the speech-to-speech service.
 
@@ -646,6 +662,7 @@ class SpeechGate(FrameProcessor):
             await self._button(frame.type)
         elif isinstance(frame, VADUserStartedSpeakingFrame):
             session.learner_speaking = True
+            session.learner_turns += 1
         elif isinstance(frame, VADUserStoppedSpeakingFrame):
             session.learner_speaking = False
         elif isinstance(frame, (TTSTextFrame, TTSAudioRawFrame)):
