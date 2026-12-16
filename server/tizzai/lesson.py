@@ -303,7 +303,7 @@ def _check_drawing(raw: dict, name: str, defined: set[str], source_ids: set[str]
             continue
         problems += _unknown_fields(line, _LINE_FIELDS, f"a script line of {name}")
         names = line.get("names")
-        if names is not None and names not in defined:
+        if names is not None and (not isinstance(names, str) or names not in defined):
             problems.append(f"{name} names shape {names!r}, which is not defined")
         problems += _check_cites(line.get("cites"), name, source_ids)
     return problems
@@ -318,7 +318,7 @@ def _check_cites(cites, segment: str, source_ids: set[str]) -> list[str]:
     for cite in cites:
         problems += _unknown_fields(cite, _CITE_FIELDS, f"a citation in {segment}")
         source = cite.get("source")
-        if source not in source_ids:
+        if not isinstance(source, str) or source not in source_ids:
             problems.append(f"{segment} cites source {source!r}, which the lesson does not list")
         if not _text(cite.get("quote")):
             problems.append(f"{segment} cites source {source!r} with no quote")

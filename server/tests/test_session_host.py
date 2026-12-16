@@ -65,6 +65,23 @@ def test_a_broken_lesson_is_refused_with_its_problems(tmp_path):
     assert "the lesson has no narrative thread" in response.json()["problems"]
 
 
+def test_a_lesson_naming_a_list_is_listed_broken_beside_the_good_ones(tmp_path):
+    private = tmp_path / "private"
+    private.mkdir()
+    juez = (PUBLIC / "juez-en-dos-trazos.yaml").read_text(encoding="utf-8")
+    odd = juez.replace("names: respuesta", "names: [respuesta]", 1)
+    assert odd != juez
+    (private / "raro.yaml").write_text(odd, encoding="utf-8")
+    client, _ = server(tmp_path, private)
+
+    response = client.get("/api/lessons")
+
+    assert response.status_code == 200
+    listed = {lesson["id"]: lesson["problems"] for lesson in response.json()}
+    assert listed["juez-en-dos-trazos"] == []
+    assert any("names shape ['respuesta']" in problem for problem in listed["raro"])
+
+
 def test_choosing_the_lesson_already_given_keeps_the_session(tmp_path):
     client, host = server(tmp_path)
     client.post("/api/session", json={"lesson": "validar-un-juez"})
