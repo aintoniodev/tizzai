@@ -309,26 +309,58 @@ def _plural(n: int, word: str) -> str:
     return f"{n} {word}{'s' * (n != 1)}"
 
 
+UNREADABLE = "unreadable"
+
+
+def _label_or_unreadable(trace: Path) -> dict | str | None:
+    """A session's label, or ``UNREADABLE`` if its file cannot be read."""
+    try:
+        label = read_label(trace)
+    except (OSError, ValueError):
+        return UNREADABLE
+    return label if label is None or isinstance(label, dict) and "verdict" in label else UNREADABLE
+
+
+def _checks(trace: Path) -> str:
+    """How a session's trace fares on the automatic checks, in a few words."""
+    try:
+        events = read_trace(trace)
+        if any(e.get("type") == "session_refused" for e in events):
+            return "refused"
+        failed = sum(1 for item in quality_report(events) if item.status == "fail")
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return UNREADABLE
+    return f"{_plural(failed, 'check')} fail" if failed else "checks ok"
+
+
 def render_list(traces: list[Path]) -> str:
-    """One line per session: its name, its label, and how many automatic checks it fails."""
+    """One line per session: its name, its label, and how many automatic checks it fails.
+
+    A session whose trace or label cannot be read says so, and the list goes on.
+    """
     if not traces:
         return "No sessions yet."
     width = max(len(p.stem) for p in traces)
     lines = []
     for path in traces:
-        label = read_label(path)
-        failed = sum(1 for item in quality_report(read_trace(path)) if item.status == "fail")
-        checks = f"{_plural(failed, 'check')} fail" if failed else "checks ok"
-        verdict = label["verdict"] if label else "unlabelled"
-        note = describe_label(label).partition(", ")[2] if label else ""
+        label = _label_or_unreadable(path)
+        checks = _checks(path)
+        if isinstance(label, dict):
+            verdict, note = label["verdict"], describe_label(label).partition(", ")[2]
+        else:
+            verdict, note = label or "unlabelled", ""
         lines.append(f"{path.stem:<{width}}  {verdict:<10}  {checks:<13}  {note}".rstrip())
     return "\n".join(lines)
 
 
 def render_summary(traces: list[Path]) -> str:
     """Across the labelled sessions, the fail notes grouped by what failed, most frequent first."""
-    labelled = [(p, label) for p in traces if (label := read_label(p)) is not None]
-    unlabelled = f"{_plural(len(traces) - len(labelled), 'session')} unlabelled."
+    labels = [(p, _label_or_unreadable(p)) for p in traces]
+    labelled = [(p, label) for p, label in labels if isinstance(label, dict)]
+    broken = [p.stem for p, label in labels if label == UNREADABLE]
+    unlabelled = f"{_plural(len(traces) - len(labelled) - len(broken), 'session')} unlabelled."
+    if broken:
+        unlabelled += f" {_plural(len(broken), 'label')} unreadable: {', '.join(broken)}."
     if not labelled:
         return f"No labelled sessions yet. {unlabelled}"
     failed = [(p, label) for p, label in labelled if label["verdict"] == "fail"]
@@ -379,7 +411,11 @@ def main(argv: list[str] | None = None) -> int:
             written = write_label(path, args.verdict, args.item, args.note)
             print(f"{path.stem}: {describe_label(written)}")
         else:
-            print(render(path.stem, read_trace(path), read_label(path)))
+            try:
+                events, label = read_trace(path), read_label(path)
+            except ValueError as error:
+                raise ReportError(f"cannot read {path.stem}: {error}") from error
+            print(render(path.stem, events, label))
     except ReportError as error:
         print(f"tizzai-report: {error}", file=sys.stderr)
         return 1

@@ -280,3 +280,39 @@ def test_the_summary_says_when_no_session_is_labelled_yet(tmp_path, capsys):
     lines = report_lines(capsys, "--sessions", str(tmp_path), "summary")
 
     assert lines == ["No labelled sessions yet. 1 session unlabelled."]
+
+
+def test_the_list_and_summary_go_on_past_a_session_they_cannot_read(tmp_path, capsys):
+    # A server killed mid-write leaves its trace's last line cut off: the rest still reads.
+    cut = write_trace(tmp_path, "20261216T090000000000Z-juez-en-dos-trazos", SLOW[:1])
+    cut.write_text(cut.read_text(encoding="utf-8") + '{"t": 0.5, "type": "tutor_sta', "utf-8")
+    garbled = write_trace(tmp_path, "20261216T100000000000Z-juez-en-dos-trazos", SLOW[:1])
+    garbled.write_text("not json\n" + garbled.read_text(encoding="utf-8"), "utf-8")
+    write_trace(tmp_path, "20261216T110000000000Z-juez-en-dos-trazos", SLOW[:1])
+    label(capsys, tmp_path, "T11", "pass")
+    label_path(tmp_path / "20261216T110000000000Z-juez-en-dos-trazos.jsonl").write_text(
+        '{"verdict": "pa', "utf-8"
+    )
+    write_trace(tmp_path, "20261216T120000000000Z-juez-en-dos-trazos", SLOW[:1])
+    label(capsys, tmp_path, "T12", "pass")
+
+    listed = report_lines(capsys, "--sessions", str(tmp_path), "list")
+    summary = report_lines(capsys, "--sessions", str(tmp_path), "summary")
+
+    assert re.search(r"T09\S+ +unlabelled +checks ok$", line(listed, "T09"))
+    assert re.search(r"T10\S+ +unlabelled +unreadable$", line(listed, "T10"))
+    assert re.search(r"T11\S+ +unreadable +checks ok$", line(listed, "T11"))
+    assert re.search(r"T12\S+ +pass +checks ok$", line(listed, "T12"))
+    assert summary == [
+        "1 labelled session: 1 pass, 0 fail. 2 sessions unlabelled. "
+        "1 label unreadable: 20261216T110000000000Z-juez-en-dos-trazos."
+    ]
+
+
+def test_the_list_shows_a_refused_session_as_refused(tmp_path, capsys):
+    refused = {"t": 0.0, "type": "session_refused", "lesson": "roto", "problems": ["no thread"]}
+    write_trace(tmp_path, "20261216T090000000000Z-roto", [refused])
+
+    lines = report_lines(capsys, "--sessions", str(tmp_path), "list")
+
+    assert re.search(r"^20261216T090000000000Z-roto +unlabelled +refused$", line(lines, "T09"))

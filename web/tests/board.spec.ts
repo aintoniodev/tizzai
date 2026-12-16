@@ -59,3 +59,42 @@ test("an operation received twice is applied once", async ({ page }) => {
 
   expect((await board(page)).filter((e) => e.type === "rectangle")).toHaveLength(1);
 });
+
+// A lesson switch starts a new session, whose sequence numbers start again at 1.
+// An operation of the old session, still on its way, must not take a new one's place.
+const shape = (session: string, seq: number, id: string, x: number) => ({
+  type: "board-op",
+  session,
+  seq,
+  op: "add-shape",
+  shape: { id, kind: "rectangle", label: id, x, y: 160 },
+});
+const snapshot = (session: string) => ({ type: "board-snapshot", session, seq: 0, ops: [] });
+
+async function shapes(page: Page): Promise<string[]> {
+  await page.waitForFunction(() => window.__tizzai!.idle());
+  return (await board(page)).filter((e) => e.type === "rectangle").map((e) => e.id);
+}
+
+test("an early operation of the old session is dropped when a new session starts", async ({ page }) => {
+  await page.evaluate((messages) => messages.forEach((m) => window.__tizzai!.receive(m)), [
+    snapshot("vieja"),
+    shape("vieja", 2, "vieja-2", 120), // waits for the old session's operation 1, which never comes
+    snapshot("nueva"),
+    shape("nueva", 1, "nueva-1", 120),
+    shape("nueva", 2, "nueva-2", 460),
+  ]);
+
+  expect(await shapes(page)).toEqual(["nueva-1", "nueva-2"]);
+});
+
+test("a late operation of the old session is dropped once the new session's board came", async ({ page }) => {
+  await page.evaluate((messages) => messages.forEach((m) => window.__tizzai!.receive(m)), [
+    snapshot("vieja"),
+    snapshot("nueva"),
+    shape("vieja", 1, "vieja-1", 120),
+    shape("nueva", 1, "nueva-1", 120),
+  ]);
+
+  expect(await shapes(page)).toEqual(["nueva-1"]);
+});

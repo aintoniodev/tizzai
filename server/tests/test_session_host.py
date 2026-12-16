@@ -3,13 +3,17 @@
 These go through the server's real routes (FastAPI's test client), as the board does.
 """
 
+import asyncio
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
+import tizzai.host
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from tizzai.bot import lesson_routes
-from tizzai.host import SessionHost, add_board_routes
+from tizzai.host import SessionHost, add_board_routes, voice_bot
+from tizzai.lesson import LessonError
 from tizzai.lessons import LessonCatalog
 from tizzai.session import Session, SessionRefused
 from tizzai.testing import FAKE_MODEL
@@ -65,6 +69,23 @@ def test_a_broken_lesson_is_refused_with_its_problems(tmp_path):
     assert "the lesson has no narrative thread" in response.json()["problems"]
 
 
+def test_a_lesson_naming_a_list_is_listed_broken_beside_the_good_ones(tmp_path):
+    private = tmp_path / "private"
+    private.mkdir()
+    juez = (PUBLIC / "juez-en-dos-trazos.yaml").read_text(encoding="utf-8")
+    odd = juez.replace("names: respuesta", "names: [respuesta]", 1)
+    assert odd != juez
+    (private / "raro.yaml").write_text(odd, encoding="utf-8")
+    client, _ = server(tmp_path, private)
+
+    response = client.get("/api/lessons")
+
+    assert response.status_code == 200
+    listed = {lesson["id"]: lesson["problems"] for lesson in response.json()}
+    assert listed["juez-en-dos-trazos"] == []
+    assert any("names shape ['respuesta']" in problem for problem in listed["raro"])
+
+
 def test_choosing_the_lesson_already_given_keeps_the_session(tmp_path):
     client, host = server(tmp_path)
     client.post("/api/session", json={"lesson": "validar-un-juez"})
@@ -108,6 +129,66 @@ class FakeVoice:
         self.hung_up = True
 
 
+class SlowVoice:
+    """A voice connection that takes a moment to hang up, as a real pipeline does."""
+
+    async def cancel(self) -> None:
+        await asyncio.sleep(0.05)
+
+
+@pytest.mark.parametrize("second", ["validar-un-juez", "juez-en-dos-trazos"])
+async def test_a_lesson_started_while_another_switch_hangs_up_waits_for_it(tmp_path, second):
+    _, host = server(tmp_path)
+    await host.start_lesson("juez-en-dos-trazos")
+    old = host.session
+    await host.take_voice("laptop", SlowVoice())
+
+    first, then = await asyncio.gather(
+        host.start_lesson("validar-un-juez", confirm=True),
+        host.start_lesson(second, confirm=True),
+    )
+
+    # Each start answers with the session it left running, and only the last one runs.
+    assert first.lesson.id == "validar-un-juez"
+    assert then is host.session
+    assert then.lesson.id == second
+    ended = [s for s in (old, first) if s is not then]
+    for session in ended:
+        assert [e["type"] for e in read_trace(session.trace_path)].count("session_ended") == 1
+    traces = sorted((tmp_path / "sessions").glob("*.jsonl"))
+    assert len(traces) == 1 + len({first, then})
+
+
+class Joined(Exception):
+    """Stops a voice connection once it has chosen its session."""
+
+
+async def test_a_voice_that_connects_during_a_lesson_switch_joins_the_new_session(
+    tmp_path, monkeypatch
+):
+    _, host = server(tmp_path)
+    await host.start_lesson("juez-en-dos-trazos")
+
+    async def create_transport(runner_args, params):
+        # The learner confirms another lesson while the WebRTC connection is set up.
+        await host.start_lesson("validar-un-juez", confirm=True)
+        return object()
+
+    monkeypatch.setattr(tizzai.host, "create_transport", create_transport)
+    joined: list[Session] = []
+
+    def speech_to_speech(session: Session):
+        joined.append(session)
+        raise Joined
+
+    bot = voice_bot(host, speech_to_speech)
+    with pytest.raises(Joined):
+        await bot(SimpleNamespace(session_id="laptop", handle_sigint=False))
+
+    assert joined == [host.session]
+    assert joined[0].lesson.id == "validar-un-juez"
+
+
 def test_a_confirmed_switch_ends_the_session_on_every_device_and_starts_the_new_one(tmp_path):
     client, host = server(tmp_path)
     client.post("/api/session", json={"lesson": "juez-en-dos-trazos"})
@@ -132,10 +213,10 @@ def test_a_confirmed_switch_ends_the_session_on_every_device_and_starts_the_new_
         assert response.json() == {"lesson": "validar-un-juez"}
         for device in (laptop, ipad):
             assert [device.receive_json() for _ in range(5)] == [
-                {"type": "board-snapshot", "seq": 0, "ops": []},
+                {"type": "board-snapshot", "session": None, "seq": 0, "ops": []},
                 {"type": "voice-device", "device": None},
                 {"type": "lesson", "lesson": None},
-                {"type": "board-snapshot", "seq": 0, "ops": []},
+                host.session.board.snapshot(),
                 {"type": "lesson", "lesson": "validar-un-juez"},
             ]
     assert voice.hung_up
@@ -167,7 +248,12 @@ def test_a_board_device_alone_sees_an_empty_board_and_starts_no_session(tmp_path
     client, host = server(tmp_path)
 
     with client.websocket_connect("/api/board?device=ipad") as ipad:
-        assert ipad.receive_json() == {"type": "board-snapshot", "seq": 0, "ops": []}
+        assert ipad.receive_json() == {
+            "type": "board-snapshot",
+            "session": None,
+            "seq": 0,
+            "ops": [],
+        }
         assert ipad.receive_json() == {"type": "voice-device", "device": None}
         assert ipad.receive_json() == {"type": "lesson", "lesson": None}
 
@@ -207,7 +293,13 @@ def test_every_device_gets_each_new_operation_once_in_order_and_a_late_one_the_s
     assert [op["op"] for op in live["laptop"]] == kinds
     assert [op["seq"] for op in live["laptop"]] == [1, 2, 3, 4, 5]
     assert live["ipad"] == live["laptop"]
-    assert snapshot == {"type": "board-snapshot", "seq": 5, "ops": live["laptop"]}
+    assert snapshot == {
+        "type": "board-snapshot",
+        "session": host.session.trace_path.stem,
+        "seq": 5,
+        "ops": live["laptop"],
+    }
+    assert {op["session"] for op in live["laptop"]} == {host.session.trace_path.stem}
 
 
 def pencil_mark(mark_id: str = "lapiz-1") -> dict:
@@ -276,6 +368,66 @@ def test_a_mark_the_board_cannot_take_is_dropped_and_the_board_goes_on(tmp_path)
         assert ipad.receive_json()["seq"] == 2
 
     assert set(host.session.board.annotations) == {"lapiz-1"}
+
+
+def test_a_mark_cannot_take_the_id_of_a_tutor_shape_or_arrow_not_drawn_yet(tmp_path):
+    client, host = server(tmp_path)
+    client.post("/api/session", json={"lesson": "juez-en-dos-trazos"})
+    host.session.board.add_shape(host.session.lesson.segments[0].shapes[0])  # respuesta only
+
+    with client.websocket_connect("/api/board?device=ipad") as ipad:
+        [ipad.receive_json() for _ in range(3)]  # board, voice, lesson
+        for taken in ("juez", "respuesta->juez"):
+            ipad.send_json({"type": "annotate", "element": {**pencil_mark(), "id": taken}})
+        ipad.send_json({"type": "annotate", "element": pencil_mark()})
+
+        assert ipad.receive_json()["element"]["id"] == "lapiz-1"
+
+    assert set(host.session.board.annotations) == {"lapiz-1"}
+
+
+def test_a_mark_too_big_for_the_board_is_dropped_and_the_board_goes_on(tmp_path):
+    client, host = server(tmp_path)
+    client.post("/api/session", json={"lesson": "juez-en-dos-trazos"})
+    host.session.board.add_shape(host.session.lesson.segments[0].shapes[0])
+
+    with client.websocket_connect("/api/board?device=ipad") as ipad:
+        [ipad.receive_json() for _ in range(3)]  # board, voice, lesson
+        far = {**pencil_mark("lejos"), "points": [[0, 0], [1e6, 0]]}
+        wide = {**pencil_mark("ancho"), "type": "rectangle", "width": 1e6}
+        away = {**pencil_mark("fuera"), "x": -1e6}
+        for element in (far, wide, away):
+            ipad.send_json({"type": "annotate", "element": element})
+        ipad.send_json({"type": "annotate", "element": pencil_mark()})
+
+        assert ipad.receive_json()["seq"] == 2
+
+    assert set(host.session.board.annotations) == {"lapiz-1"}
+
+
+def test_pause_or_resume_with_no_session_is_ignored_and_opens_no_lesson(tmp_path):
+    catalog = LessonCatalog(PUBLIC, None)
+
+    def new_session(lesson: str | None) -> Session:
+        if lesson is None:
+            raise LessonError("roto", ["the default lesson is broken"])
+        return Session(catalog.path(lesson), trace_dir=tmp_path / "sessions", model=FAKE_MODEL)
+
+    host = SessionHost(new_session)
+    app = FastAPI()
+    add_board_routes(app, host)
+    client = TestClient(app)
+
+    with client, client.websocket_connect("/api/board?device=ipad") as ipad:
+        [ipad.receive_json() for _ in range(3)]  # board, voice, lesson
+        ipad.send_json({"type": "pause"})
+        ipad.send_json({"type": "resume"})
+        client.post("/api/session", json={"lesson": "validar-un-juez"})
+
+        # The board link lived on: it gets the new session's board and lesson.
+        received = [ipad.receive_json() for _ in range(5)]
+        assert received[-2] == host.session.board.snapshot()
+        assert received[-1] == {"type": "lesson", "lesson": "validar-un-juez"}
 
 
 def test_any_device_can_pause_and_resume_the_lesson_with_its_button(tmp_path):

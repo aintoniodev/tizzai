@@ -5,6 +5,7 @@ The board of ``juez-en-dos-trazos``: "Respuesta" is a rectangle at (120, 160),
 """
 
 import math
+import time
 from pathlib import Path
 
 from tizzai.annotation import describe
@@ -128,3 +129,16 @@ def test_a_small_loop_on_part_of_a_shape_touches_it_without_encircling_it():
 
     assert seen.encircles == []
     assert seen.touches == ["juez"]
+
+
+def test_a_mark_of_many_long_strokes_is_described_quickly():
+    # Long strokes back and forth through Respuesta's centre (230, 205): sampling
+    # each one every few pixels would take millions of points.
+    ends = [(230 - 70_000, 205 - 70_000), (230 + 70_000, 205 + 70_000)]
+    zigzag = [ends[i % 2] for i in range(400)]
+
+    start = time.monotonic()
+    seen = describe(mark("freedraw", zigzag), SHAPES)
+
+    assert time.monotonic() - start < 1
+    assert seen.touches == ["respuesta"]

@@ -83,6 +83,7 @@ async def test_the_device_receives_each_shape_as_an_ordered_board_operation(tmp_
     assert session.device.board_ops() == [
         {
             "type": "board-op",
+            "session": session.trace_path.stem,
             "seq": 1,
             "op": "add-shape",
             "shape": {
@@ -95,6 +96,7 @@ async def test_the_device_receives_each_shape_as_an_ordered_board_operation(tmp_
         },
         {
             "type": "board-op",
+            "session": session.trace_path.stem,
             "seq": 2,
             "op": "add-shape",
             "shape": {"id": "juez", "kind": "ellipse", "label": "Juez", "x": 460, "y": 160},

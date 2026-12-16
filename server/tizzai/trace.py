@@ -117,8 +117,16 @@ class Trace:
 
 
 def read_trace(path: Path | str) -> list[dict]:
-    with Path(path).open(encoding="utf-8") as f:
-        return [json.loads(line) for line in f if line.strip()]
+    """A trace's events. A last line cut off (a server killed mid-write) is left out."""
+    lines = [line for line in Path(path).read_text(encoding="utf-8").splitlines() if line.strip()]
+    events = []
+    for index, line in enumerate(lines):
+        try:
+            events.append(json.loads(line))
+        except json.JSONDecodeError:
+            if index < len(lines) - 1:
+                raise
+    return events
 
 
 # A sentence ends at . ! ? or …, maybe followed by closing quotes or brackets, then a space.

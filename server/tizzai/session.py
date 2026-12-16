@@ -101,7 +101,14 @@ class Session:
                 self.trace.close()
                 raise SessionRefused(error, self.trace.path) from error
         self.lesson = lesson
-        self.board = Board()
+        self.board = Board(
+            session=self.trace.path.stem,
+            tutor_ids=(
+                shape.id
+                for segment in lesson.segments
+                for shape in (*segment.shapes, *segment.another_way.shapes)
+            ),
+        )
         self.current_segment: Segment | None = None  # none until the tutor enters the first
         self._said = ""  # the tutor's words the learner heard in this visit to the segment
         self._misses: dict[str, int] = {}  # missed answers to each segment's check question

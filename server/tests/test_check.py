@@ -61,6 +61,20 @@ def test_a_broken_lesson_fails_with_every_problem(tmp_path, capsys):
     )
 
 
+def test_a_lesson_naming_a_list_or_citing_a_mapping_is_broken_not_a_crash(tmp_path, capsys):
+    cites = "          cites:\n            - {source: {id: libro}, quote: Hola.}\n"
+    odd = LESSON.replace("        names: respuesta\n", "        names: [respuesta]\n").replace(
+        "          names: modelo\n", "          names: modelo\n" + cites
+    )
+    assert main([str(write(tmp_path, odd))]) == 1
+    assert capsys.readouterr().out == (
+        "broken prueba:\n"
+        "  - segment 'respuesta' names shape ['respuesta'], which is not defined\n"
+        "  - the another_way of segment 'respuesta' cites source {'id': 'libro'}, "
+        "which the lesson does not list\n"
+    )
+
+
 def test_a_lesson_that_lists_no_sources_fails(tmp_path, capsys):
     without = LESSON.replace("sources:\n  - title: Un libro de prueba\n", "")
     assert main([str(write(tmp_path, without))]) == 1
