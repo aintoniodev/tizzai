@@ -278,6 +278,25 @@ def test_a_mark_the_board_cannot_take_is_dropped_and_the_board_goes_on(tmp_path)
     assert set(host.session.board.annotations) == {"lapiz-1"}
 
 
+def test_a_mark_too_big_for_the_board_is_dropped_and_the_board_goes_on(tmp_path):
+    client, host = server(tmp_path)
+    client.post("/api/session", json={"lesson": "juez-en-dos-trazos"})
+    host.session.board.add_shape(host.session.lesson.segments[0].shapes[0])
+
+    with client.websocket_connect("/api/board?device=ipad") as ipad:
+        [ipad.receive_json() for _ in range(3)]  # board, voice, lesson
+        far = {**pencil_mark("lejos"), "points": [[0, 0], [1e6, 0]]}
+        wide = {**pencil_mark("ancho"), "type": "rectangle", "width": 1e6}
+        away = {**pencil_mark("fuera"), "x": -1e6}
+        for element in (far, wide, away):
+            ipad.send_json({"type": "annotate", "element": element})
+        ipad.send_json({"type": "annotate", "element": pencil_mark()})
+
+        assert ipad.receive_json()["seq"] == 2
+
+    assert set(host.session.board.annotations) == {"lapiz-1"}
+
+
 def test_any_device_can_pause_and_resume_the_lesson_with_its_button(tmp_path):
     client, host = server(tmp_path)
     client.post("/api/session", json={"lesson": "juez-en-dos-trazos"})

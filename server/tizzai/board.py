@@ -28,8 +28,9 @@ The other operations, with the fields they carry besides ``type`` and ``seq``:
 - ``unfreeze``: the board animates again.
 
 Operations that name a shape need it on the board already; the server refuses
-the others (:class:`BoardError`), and so it refuses a mark it cannot read or
-whose id is the tutor's.
+the others (:class:`BoardError`), and so it refuses a mark it cannot read,
+whose id is the tutor's, or that reaches more than ``MAX_COORDINATE`` from the
+origin.
 
 A device that connects or reconnects first gets a snapshot, then the live
 operations (see :mod:`tizzai.host`)::
@@ -65,6 +66,9 @@ LEARNER = "learner"
 LEARNER_COLOR = "#1971c2"
 _TUTOR_PREFIXES = ("cross:", "signal:")
 _MAX_POINTS = 10_000
+# How far from the origin a mark may reach, in scene pixels: far beyond any board,
+# and small enough that perceiving the mark stays cheap.
+MAX_COORDINATE = 100_000.0
 
 
 class BoardError(ValueError):
@@ -213,6 +217,8 @@ def _learner_mark(element: object, tutor_ids: set[str]) -> dict:
     for key in ("x", "y", "width", "height"):
         if not _number(element.get(key, 0)):
             raise BoardError(f"a learner mark's {key} must be a number")
+        if abs(element.get(key, 0)) > MAX_COORDINATE:
+            raise BoardError(f"a learner mark's {key} is off the board")
     if element["type"] in LINEAR:
         points = element.get("points")
         if (
@@ -221,6 +227,12 @@ def _learner_mark(element: object, tutor_ids: set[str]) -> dict:
             or not all(isinstance(p, list) and len(p) == 2 and all(map(_number, p)) for p in points)
         ):
             raise BoardError("a learner stroke needs its points")
+        if any(
+            abs(element.get(k, 0) + v) > MAX_COORDINATE
+            for p in points
+            for k, v in zip("xy", p, strict=True)
+        ):
+            raise BoardError("a learner stroke reaches off the board")
     if element["type"] == "text" and not isinstance(element.get("text", ""), str):
         raise BoardError("a learner text needs its text")
     # A text the learner typed into a tutor shape stays where it is, unbound.

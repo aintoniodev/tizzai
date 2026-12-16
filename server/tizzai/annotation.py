@@ -58,11 +58,7 @@ def describe(element: dict, shapes: Iterable[Shape]) -> Seen:
     kind = element.get("type")
     text = str(element.get("text") or "").strip() or None
     encircles = [] if kind == "text" else [s.id for s in shapes if _encircles(path, closed, s)]
-    touches = [
-        s.id
-        for s in shapes
-        if s.id not in encircles and any(_inside(p, s, TOUCH_MARGIN) for p in _dense(path, closed))
-    ]
+    touches = [s.id for s in shapes if s.id not in encircles and _touches(path, closed, s)]
     points_at: list[str] = []
     if kind == "arrow" and len(path) >= 2:
         tip = path[-1]
@@ -179,16 +175,47 @@ def _in_polygon(point: Point, polygon: list[Point]) -> bool:
     return inside
 
 
-def _dense(path: list[Point], closed: bool, step: float = 4.0) -> list[Point]:
-    """The stroke sampled every few pixels, so a fast stroke's long segments still count."""
+def _touches(path: list[Point], closed: bool, shape: Shape, step: float = 4.0) -> bool:
+    """Whether the stroke comes within ``TOUCH_MARGIN`` of the shape.
+
+    Each segment is cut to the shape's box grown by the margin, then sampled every
+    few pixels, so a fast stroke's long segments still count, and a huge one costs
+    no more than a short one.
+    """
     if len(path) < 2:
-        return list(path)
-    segments = zip(path, path[1:] + (path[:1] if closed else []), strict=False)
-    points = []
-    for a, b in segments:
+        return any(_inside(p, shape, TOUCH_MARGIN) for p in path)
+    x, y, w, h = _box(shape)
+    box = (x - TOUCH_MARGIN, y - TOUCH_MARGIN, x + w + TOUCH_MARGIN, y + h + TOUCH_MARGIN)
+    for a, b in zip(path, path[1:] + (path[:1] if closed else []), strict=False):
+        clipped = _clip(a, b, box)
+        if clipped is None:
+            continue
+        a, b = clipped
         n = max(1, math.ceil(math.dist(a, b) / step))
-        points += [(a[0] + (b[0] - a[0]) * i / n, a[1] + (b[1] - a[1]) * i / n) for i in range(n)]
-    return points + [path[-1]]
+        line = ((a[0] + (b[0] - a[0]) * i / n, a[1] + (b[1] - a[1]) * i / n) for i in range(n + 1))
+        if any(_inside(p, shape, TOUCH_MARGIN) for p in line):
+            return True
+    return False
+
+
+def _clip(a: Point, b: Point, box: tuple[float, float, float, float]) -> tuple[Point, Point] | None:
+    """The part of segment ``a``-``b`` inside ``box`` (Liang-Barsky), or None if it misses it."""
+    x0, y0, x1, y1 = box
+    dx, dy = b[0] - a[0], b[1] - a[1]
+    t0, t1 = 0.0, 1.0
+    for p, q in ((-dx, a[0] - x0), (dx, x1 - a[0]), (-dy, a[1] - y0), (dy, y1 - a[1])):
+        if p == 0:
+            if q < 0:
+                return None
+            continue
+        t = q / p
+        if p < 0:
+            t0 = max(t0, t)
+        else:
+            t1 = min(t1, t)
+        if t0 > t1:
+            return None
+    return (a[0] + dx * t0, a[1] + dy * t0), (a[0] + dx * t1, a[1] + dy * t1)
 
 
 def _inside(point: Point, shape: Shape, margin: float) -> bool:
