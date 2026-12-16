@@ -49,6 +49,10 @@ The device of a session that carries the microphone and the speaker; any connect
 **Quality bar** (vara):
 The seven conditions every session is measured against: narrative thread, sync, interruption, answer, segments, annotations and cost.
 
+**Label** (etiqueta):
+The owner's verdict on a session after reviewing it: pass, or fail with the quality-bar item that went wrong first and a note on what happened.
+_Avoid_: rating, grade
+
 ## Board
 
 **Board** (pizarra):

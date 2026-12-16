@@ -3,13 +3,14 @@
 from pathlib import Path
 
 import pytest
-from tizzai.checks import interruptions, unsignalled_sentences
+from tizzai.checks import interruptions, late_shapes, unsignalled_sentences
 from tizzai.lesson import load_lesson
 from tizzai.testing import (
     FakeTutor,
     ScriptedLearner,
     clear_signal,
     draw,
+    go_to,
     run_headless_session,
     say,
     signal,
@@ -133,3 +134,37 @@ def test_the_answer_is_timed_from_the_end_of_a_question_with_pauses_in_it():
     assert found.learner_started == 5.925
     assert found.answer_latency == pytest.approx(1.910)
     assert found.resumed_segment == "respuesta-y-juez"
+
+
+async def test_a_shape_drawn_after_the_sentence_that_names_it_is_late(tmp_path):
+    trace = await trace_of(
+        tmp_path,
+        go_to("respuesta-y-juez"),
+        say("Empezamos por la respuesta que da el modelo.", 0.1),
+        draw("respuesta"),
+    )
+
+    [late] = late_shapes(trace)
+    assert late.shape == "respuesta"
+    assert late.sentence == "Empezamos por la respuesta que da el modelo."
+    assert late.lag >= 0.1
+
+
+async def test_shapes_drawn_just_before_their_sentences_are_on_time(tmp_path):
+    trace = await trace_of(tmp_path, go_to("respuesta-y-juez"), *INTRO)
+
+    assert late_shapes(trace) == []
+
+
+async def test_the_opening_sentence_may_name_shapes_before_any_segment_draws_them(tmp_path):
+    session = await run_headless_session(
+        load_lesson(LESSON),
+        FakeTutor.obedient(),
+        ScriptedLearner(says=["Decide si pasa."]),
+        trace_dir=tmp_path,
+    )
+    trace = read_trace(session.trace_path)
+
+    opening = next(e for e in trace if e["type"] == "tutor_sentence")
+    assert "juez" in opening["text"]
+    assert late_shapes(trace) == []

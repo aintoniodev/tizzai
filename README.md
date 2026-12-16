@@ -133,15 +133,40 @@ To pause, say so ("para un momento") or press **Pausa** on any device; say "segu
 2. While the tutor says its second sentence, ask out loud: "Perdona, ¿quién lee la respuesta?". The voice should stop and the board freeze at once; the tutor answers, signals the shape and goes back to the segment.
 3. Ask something outside the lesson ("¿cuál es la capital de Francia?"): a short answer, then the tutor goes back to the lesson.
 4. Say "para un momento": the tutor says a short okay and stays quiet, the board shows **En pausa**. Say "seguimos": it goes on. Do the same with the **Pausa** and **Seguir** buttons.
-5. Stop the server and time the session's trace (the newest file in `sessions/`):
+5. Stop the server and read the newest session's report, which times each interruption (see [Reviewing sessions](#reviewing-sessions)):
 
    ```sh
-   uv run python -c "import sys; from tizzai.checks import interruptions; from tizzai.trace import read_trace; [print(f'stop {i.stop_latency:.3f} s, answer {i.answer_latency:.3f} s, segment {i.segment} -> {i.resumed_segment}') for i in interruptions(read_trace(sys.argv[1]))]" sessions/<newest>.jsonl
+   uv run tizzai-report show
    ```
 
 ### Long sessions
 
 Gemini Live closes each connection after about 10 minutes. The server turns on context compression, and when Gemini says a connection will close (GoAway) it reconnects at the end of the tutor's reply with the latest session resumption handle. If a connection drops without warning, it reconnects with the handle at once. The board stays on the server, so it carries on as it was. Each reconnection shows in the trace as `connection_closing` and `reconnection` events.
+
+## Reviewing sessions
+
+Every session writes its trace to `sessions/` on your machine; the repository never tracks that folder. `tizzai-report` reads the traces and holds your labels on them:
+
+```sh
+uv run tizzai-report show               # the quality-bar report on the newest session
+uv run tizzai-report show T0930         # a session by its name, part of it, or a path
+uv run tizzai-report label T0930 pass
+uv run tizzai-report label T0930 fail --item interruption --note "kept talking over my question"
+uv run tizzai-report list               # every session, its label, and how many checks it fails
+uv run tizzai-report summary            # the labelled sessions' notes, grouped by what failed
+```
+
+The report gives each quality-bar item that code can verify a status and its numbers:
+
+- **Sync**: shapes drawn after the start of the sentence that names them, in the same segment, and sentences about a shape already on the board with no signal on it. Each one is listed.
+- **Interruption**: the slowest time from the learner starting to speak to the voice stopping (goal 300 ms). It is measured from voice detection, which hears speech about 180 ms late, so the real time is longer.
+- **Answer**: the slowest time from the learner stopping to the answer starting (goal 1 s).
+- **Check questions**: each segment visit asks its check question once.
+- **Hints**: `LISTEN`. The trace shows each missed answer and the hint or another way the server gave, but not what the right answer sounds like, and the tutor speaks in its own words. So whether it gave the answer away needs your ear; the report prints what the tutor said after each miss.
+
+`N/A` means the session had nothing to measure, such as no interruptions. Narrative thread, annotations and cost are not checked by code.
+
+A label is your verdict on a session: `pass`, or `fail` with the quality-bar item that went wrong first (`--item`: narrative-thread, sync, interruption, answer, segments, annotations, cost or other) and a note on what happened. It is stored next to the trace as `sessions/<session>.label.json`, so it stays on the machine and is never committed. `summary` groups the notes of failed sessions by item, most frequent first, so failure modes stand out.
 
 ## Tests
 
@@ -155,7 +180,7 @@ The board tests start their own session server (port 7869) and Vite (port 5199).
 
 `tizzai.annotation` decides what a learner's mark is about: which tutor shapes it encircles (a loop whose ends meet around the shape's centre and at least three quarters of its area), touches (any point within 10 px of the outline) or points at (an arrow's tip), and what it is near when it touches nothing. That description goes into the trace and to the tutor.
 
-`tizzai.checks` holds the trace checks. `unsignalled_sentences(read_trace(path))` lists sentences that talk about a shape already on the board but start without a signal on it. `interruptions(read_trace(path))` times each interruption: from the learner starting to speak to the tutor's voice stopping, and from the learner stopping to the answer starting (the event definitions are in `tizzai.trace`).
+`tizzai.checks` holds the trace checks that `tizzai-report` runs. `late_shapes(read_trace(path))` lists shapes drawn after the start of a sentence, in the same segment, that names them. `unsignalled_sentences(read_trace(path))` lists sentences that talk about a shape already on the board but start without a signal on it. `interruptions(read_trace(path))` times each interruption: from the learner starting to speak to the tutor's voice stopping, and from the learner stopping to the answer starting (the event definitions are in `tizzai.trace`).
 
 The live tier spends free quota and never runs in CI. Run it by hand:
 
